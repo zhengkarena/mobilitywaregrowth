@@ -150,6 +150,22 @@ hr.rule{border:none;border-top:1px solid var(--rule);margin:14px 0}
 .rules-table td{padding:4px 6px}
 .compare-table td, .compare-table th{padding:6px 10px}
 .compare-table .small{margin-left:6px}
+.seg{display:inline-flex;border:1px solid var(--rule);border-radius:4px;overflow:hidden;font-size:12px}
+.seg button{padding:5px 10px;background:transparent;color:var(--ink-dim);border:none;border-right:1px solid var(--rule);cursor:pointer;border-radius:0}
+.seg button:last-child{border-right:none}
+.seg button.on{background:var(--gold);color:var(--felt-deep);font-weight:600}
+.seg .filename{padding:5px 8px;color:var(--ink-muted);font-size:11px;font-family:ui-monospace,Menlo,monospace;border-right:1px solid var(--rule);max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.seg .clear-x{padding:5px 8px;color:var(--ink-muted);cursor:pointer}
+.seg .clear-x:hover{color:var(--bad)}
+.upload-preview{background:var(--felt);border:1px solid var(--rule);border-radius:4px;padding:10px 14px;margin-top:10px;max-height:50vh;overflow-y:auto}
+.upload-preview h4{margin:0 0 6px;font-size:13px;color:var(--ink)}
+.upload-preview .grid-2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.upload-preview .grid-2 ul{margin:4px 0 0 16px;padding:0;font-size:12px}
+.upload-preview .err-list{background:rgba(200,66,58,.08);border-left:3px solid var(--bad);padding:8px 12px;border-radius:3px;margin:8px 0;font-size:12px}
+.upload-preview .err-list ul{margin:4px 0 0 16px;padding:0}
+.upload-preview .deg-callout{background:rgba(214,162,58,.08);border-left:3px solid var(--warn);padding:6px 10px;border-radius:3px;margin:6px 0;font-size:11.5px;color:var(--ink)}
+.upload-preview .stat-row{display:flex;flex-wrap:wrap;gap:14px;font-size:12px;color:var(--ink-dim);margin:6px 0}
+.upload-preview .stat-row strong{color:var(--ink)}
 </style>
 </head>
 <body>
@@ -158,6 +174,7 @@ hr.rule{border:none;border-top:1px solid var(--rule);margin:14px 0}
   <div class="brand"><span class="suit">♠</span>UA Decision Studio<span class="sub">MobilityWare · Growth · Decision Layer</span></div>
   <div class="filters" id="filters"></div>
   <div style="flex:1"></div>
+  <div id="dataSourceSlot"></div>
   <label class="toggle" id="lensToggle" onclick="toggleLens()"><span class="knob"></span><span>Risk Lens</span></label>
   <button class="ghost" onclick="openSettings()">⚙ Settings</button>
   <button class="ghost" onclick="exportView()">Export</button>
@@ -778,6 +795,399 @@ function clearKey(){
   renderCopilot();
 }
 
+/* =========================================================================
+   PHASE 3 / ITEM 1+2 — CSV upload + sample CSV download
+
+   Required columns: date, game, channel, geo, os, spend_usd, installs, roas_d7
+   Optional original: roas_d30, retention_d1/d7/d30
+   Optional Phase 2: creative_id, concept, creative_age_days
+   Implicitly-required derivables: cohort_revenue_d7 = spend_usd × roas_d7
+                                   cohort_revenue_d30 = spend_usd × roas_d30
+                                   (computed at parse time; silent because both
+                                    inputs are required when the output is used)
+   Modules degrade per the validator's flag set (see validateUpload below).
+   ========================================================================= */
+
+const REQUIRED_COLUMNS = ['date','game','channel','geo','os','spend_usd','installs','roas_d7'];
+const NUMERIC_COLUMNS = new Set(['spend_usd','installs','roas_d7','roas_d30',
+  'retention_d1','retention_d7','retention_d30','impressions','clicks',
+  'cohort_revenue_d7','cohort_revenue_d30','creative_age_days']);
+
+/* Single-line CSV parse handling quoted fields and escaped quotes. */
+function parseCSVLine(line){
+  const out = []; let cur = ''; let inQuotes = false;
+  for(let i=0; i<line.length; i++){
+    const c = line[i];
+    if(inQuotes){
+      if(c === '"'){
+        if(line[i+1] === '"'){ cur += '"'; i++; } else inQuotes = false;
+      } else cur += c;
+    } else {
+      if(c === ','){ out.push(cur); cur = ''; }
+      else if(c === '"' && cur === '') inQuotes = true;
+      else cur += c;
+    }
+  }
+  out.push(cur);
+  return out;
+}
+
+/* Chunked CSV parse. Yields to UI between 5000-row batches via setTimeout(0).
+   onProgress receives {parsed, total} after each chunk. Returns a promise of
+   { rows, headers, errors, fatal? }. Lines beginning with '#' are skipped
+   (sample-CSV header comments). */
+function parseCSVChunked(text, onProgress){
+  return new Promise((resolve) => {
+    const lines = text.split(/\r?\n/);
+    while(lines.length && lines[lines.length-1].trim() === '') lines.pop();
+    if(!lines.length){ resolve({ rows: [], headers: [], errors: [{row:0, msg:'File is empty'}], fatal:true }); return; }
+
+    // Find header row (first non-comment, non-blank line)
+    let headerIdx = 0;
+    while(headerIdx < lines.length && (lines[headerIdx].trim() === '' || lines[headerIdx].trim().startsWith('#'))) headerIdx++;
+    if(headerIdx >= lines.length){ resolve({ rows: [], headers: [], errors: [{row:0, msg:'File contains no header row'}], fatal:true }); return; }
+
+    const headersRaw = parseCSVLine(lines[headerIdx]);
+    const headers = headersRaw.map(h => h.toLowerCase().trim());
+    const missing = REQUIRED_COLUMNS.filter(r => !headers.includes(r));
+    if(missing.length){
+      resolve({ rows: [], headers, errors: [{row: headerIdx+1, msg: `Missing required column(s): ${missing.join(', ')}`}], fatal:true });
+      return;
+    }
+
+    const rows = [];
+    const errors = [];
+    const total = lines.length - headerIdx - 1;
+    const CHUNK = 5000;
+    let i = headerIdx + 1;
+
+    function processChunk(){
+      const end = Math.min(i + CHUNK, lines.length);
+      for(; i < end; i++){
+        const line = lines[i];
+        if(line.trim() === '' || line.trim().startsWith('#')) continue;
+        const cells = parseCSVLine(line);
+        if(cells.length !== headers.length){
+          if(errors.length < 100) errors.push({row: i+1, msg: `Expected ${headers.length} columns, got ${cells.length}`});
+          continue;
+        }
+        const obj = {}; let rowError = null;
+        for(let k=0; k<headers.length; k++){
+          const h = headers[k]; const v = cells[k];
+          if(NUMERIC_COLUMNS.has(h)){
+            if(v.trim() === ''){ obj[h] = null; continue; }
+            const n = parseFloat(v);
+            if(!isFinite(n)){ rowError = `${h}: not a number ('${v}')`; break; }
+            obj[h] = n;
+          } else if(h === 'date'){
+            if(!/^\d{4}-\d{2}-\d{2}$/.test(v)){ rowError = `date: expected YYYY-MM-DD, got '${v}'`; break; }
+            obj[h] = v;
+          } else { obj[h] = v; }
+        }
+        if(rowError){ if(errors.length < 100) errors.push({row: i+1, msg: rowError}); continue; }
+        // Derive cohort_revenue_* if absent and inputs present
+        if(obj.cohort_revenue_d7 == null && obj.spend_usd != null && obj.roas_d7 != null){
+          obj.cohort_revenue_d7 = obj.spend_usd * obj.roas_d7;
+        }
+        if(obj.cohort_revenue_d30 == null && obj.spend_usd != null && obj.roas_d30 != null){
+          obj.cohort_revenue_d30 = obj.spend_usd * obj.roas_d30;
+        }
+        rows.push(obj);
+      }
+      if(onProgress) onProgress({ parsed: rows.length + errors.length, total });
+      if(i < lines.length) setTimeout(processChunk, 0);
+      else resolve({ rows, headers, errors });
+    }
+    processChunk();
+  });
+}
+
+/* Validator: takes a parse result, computes data-flag set + per-module
+   coverage status. Used to populate the "what we'll show you" preview AND
+   stored on STATE.uploadMeta for runtime degradation queries. */
+function validateUpload(parsed, filename, fileSize){
+  const headers = parsed.headers || [];
+  const has = h => headers.includes(h);
+  const flags = {
+    hasCreativeId:    has('creative_id'),
+    hasConcept:       has('concept'),
+    hasCreativeAge:   has('creative_age_days'),
+    hasImpressions:   has('impressions'),
+    hasClicks:        has('clicks'),
+    hasRoasD30:       has('roas_d30'),
+    hasRetentionD1:   has('retention_d1'),
+    hasRetentionD7:   has('retention_d7'),
+    hasRetentionD30:  has('retention_d30')
+  };
+  const dates = [...new Set(parsed.rows.map(r=>r.date))].sort();
+  const games = [...new Set(parsed.rows.map(r=>r.game))];
+  const channels = [...new Set(parsed.rows.map(r=>r.channel))];
+  const geos = [...new Set(parsed.rows.map(r=>r.geo))];
+  const moduleStatus = {
+    "01 Budget Allocator": "full",
+    "02 Payback & LTV":    flags.hasRetentionD30 && flags.hasRetentionD1 ? "full" : "degraded",
+    "03 Scenario Planner": flags.hasRetentionD30 && flags.hasRetentionD1 ? "full" : "degraded",
+    "04 Creative Studio":  !flags.hasCreativeId ? "unavailable"
+                          : (flags.hasConcept && flags.hasImpressions ? "full" : "partial"),
+    "05 Incrementality":   "full",
+    "06 Competitive":      "simulated",
+    "07 AI Co-pilot":      "full",
+    "08 Risk Console":     flags.hasCreativeId && flags.hasImpressions ? "full" : "partial"
+  };
+  const degradationNotes = [];
+  if(!flags.hasRetentionD30) degradationNotes.push("D30 retention column not present — Modules 2 and 3 will skip pLTV and payback projections. ROAS-based metrics still work.");
+  if(!flags.hasCreativeId)  degradationNotes.push("creative_id column not present — Module 4 falls back to a calm message; Module 8 fatigue % is unavailable.");
+  if(flags.hasCreativeId && !flags.hasConcept) degradationNotes.push("concept column not present — Module 4 small-multiples curves show population trend only, no per-concept distinction. Refresh-into recommendation falls back to ID-only.");
+  if(flags.hasCreativeId && !flags.hasCreativeAge) degradationNotes.push("creative_age_days column not present — ages will be derived from earliest row date per creative.");
+  if(flags.hasCreativeId && !flags.hasImpressions) degradationNotes.push("impressions column not present — IPM-based fatigue detection unavailable. Module 4 alerts use spend × creative-day instead.");
+  if(!flags.hasRoasD30) degradationNotes.push("roas_d30 column not present — Module 1 saturation curves use D7 only; Module 8 30-day VaR uses D7×1.85 multiplier.");
+
+  const validRows = parsed.rows.length;
+  const validShare = (validRows + parsed.errors.length) > 0 ? validRows / (validRows + parsed.errors.length) : 0;
+  return {
+    filename, fileSize,
+    rowCount: validRows,
+    errorCount: parsed.errors.length,
+    sampleErrors: parsed.errors.slice(0, 5),
+    allErrors: parsed.errors,
+    headers, flags,
+    dateRange: dates.length ? [dates[0], dates[dates.length-1]] : ['—','—'],
+    games, channels, geos,
+    moduleStatus,
+    degradationNotes,
+    fatal: !!parsed.fatal,
+    valid: !parsed.fatal && validRows > 0 && validShare >= 0.90,
+    validShare
+  };
+}
+
+/* Single source of truth for "is column X available in current data." On
+   demo, all flags true. On uploaded, reads STATE.uploadMeta.flags. Modules
+   call this for degradation decisions. */
+function dataFlag(name){
+  if(STATE.dataSource === 'demo') return true;
+  return !!(STATE.uploadMeta?.flags?.[name]);
+}
+
+/* Generate sample CSV from the demo data, including the deliberate anomalies
+   that drive the cross-module demo flow so a re-uploaded sample preserves
+   the demo behavior. Capped at ~150 rows; streamed as a Blob download. */
+function generateSampleCSV(){
+  const all = generateDemoData(90, "2026-05-08");
+  const dates = [...new Set(all.map(r=>r.date))].sort();
+  const last25 = new Set(dates.slice(-25));
+  // Six slices spanning the anomalies + variety. Each ≤ 25 rows.
+  const slices = [
+    r => r.game === 'Solitaire' && r.channel === 'Meta' && r.os === 'iOS' && r.geo === 'US' && last25.has(r.date),
+    r => r.game === 'Solitaire TriPeaks' && r.channel === 'Meta' && r.os === 'Android' && r.geo === 'BR' && last25.has(r.date),
+    r => r.game === 'Solitaire' && r.channel === 'Google UAC' && r.os === 'iOS' && r.geo === 'US' && last25.has(r.date),
+    r => r.game === 'Spider Solitaire' && r.channel === 'Google UAC' && r.os === 'iOS' && r.geo === 'DE' && last25.has(r.date),
+    r => r.game === 'Solitaire Daily Challenge' && r.channel === 'ASA' && r.os === 'iOS' && r.geo === 'CA' && last25.has(r.date),
+    r => r.game === 'Solitaire TriPeaks' && r.channel === 'ASA' && r.os === 'iOS' && r.geo === 'US' && last25.has(r.date)
+  ];
+  const sampled = [];
+  for(const pred of slices) sampled.push(...all.filter(pred));
+  const final = sampled.slice(0, 200);
+  const COLUMNS = ['date','game','channel','geo','os','spend_usd','installs','roas_d7','roas_d30',
+    'retention_d1','retention_d7','retention_d30','impressions','clicks',
+    'creative_id','concept','creative_age_days','cohort_revenue_d7','cohort_revenue_d30'];
+  const header =
+    '# Sample dataset — includes anomalies that drive the cross-module demo flow.\n' +
+    '# Anomaly 1: Solitaire × Meta × iOS × US — D7 ROAS down ~18% in last 7 days.\n' +
+    '# Anomaly 2: Solitaire TriPeaks × Meta × Android × BR — D30 retention drift over 28 days.\n' +
+    '# Creatives C-sol-04, C-trip-02 are past refresh threshold; C-spi-03 is early-warning.\n' +
+    '# Lines beginning with # are skipped by the parser (and by Excel as informational rows).\n';
+  const csvBody = [
+    COLUMNS.join(','),
+    ...final.map(r => COLUMNS.map(c => r[c] !== undefined && r[c] !== null ? r[c] : '').join(','))
+  ].join('\n');
+  return header + csvBody + '\n';
+}
+
+function downloadSampleCSV(){
+  const csv = generateSampleCSV();
+  const blob = new Blob([csv], { type:'text/csv' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'mobilityware_ua_decision_studio_sample.csv';
+  a.click();
+}
+
+function downloadErrorReport(){
+  const errs = STATE.uploadDraft?.allErrors || STATE.uploadMeta?.allErrors || [];
+  if(!errs.length) return;
+  const csv = 'row,error\n' + errs.map(e => `${e.row},"${(e.msg||'').replace(/"/g,'""')}"`).join('\n') + '\n';
+  const blob = new Blob([csv], { type:'text/csv' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'upload_errors.csv';
+  a.click();
+}
+
+/* Upload modal lifecycle */
+function openUploadModal(){
+  STATE.uploadDraft = null;
+  const modal = document.createElement('div');
+  modal.className = 'modal-bg';
+  modal.id = 'uploadModalBg';
+  modal.innerHTML = `
+    <div class="modal" style="width:680px;max-width:95vw">
+      <h3>Upload dataset</h3>
+      <div class="small" style="background:rgba(212,175,55,.08);border-left:3px solid var(--gold);padding:8px 12px;border-radius:4px;margin:8px 0;color:var(--ink);line-height:1.5">
+        Your file is parsed in this browser. No data is sent to any server, including OpenAI — only the aggregate summary the Co-pilot needs (under 4KB, no row-level data) ever leaves this page.
+      </div>
+      <div class="row" style="align-items:center;gap:12px">
+        <input type="file" id="csvFileInput" accept=".csv" onchange="handleCSVFile(this.files[0])"/>
+        <a onclick="downloadSampleCSV()" style="cursor:pointer;color:var(--gold);font-size:12px;white-space:nowrap">↓ Download sample CSV</a>
+      </div>
+      <div id="uploadPreview"></div>
+      <div class="row" style="justify-content:flex-end;gap:8px;margin-top:14px">
+        <button class="ghost" onclick="closeUploadModal()">Cancel</button>
+        <button class="primary" id="uploadApplyBtn" disabled onclick="applyUpload()">Apply this dataset</button>
+      </div>
+    </div>`;
+  document.body.appendChild(modal);
+}
+function closeUploadModal(){
+  const m = document.getElementById('uploadModalBg');
+  if(m) m.remove();
+  STATE.uploadDraft = null;
+}
+
+const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+
+async function handleCSVFile(file){
+  const preview = document.getElementById('uploadPreview');
+  const applyBtn = document.getElementById('uploadApplyBtn');
+  applyBtn.disabled = true;
+  if(!file){ preview.innerHTML = ''; return; }
+  if(!/\.csv$/i.test(file.name)){
+    const ext = (file.name.match(/\.[^.]+$/) || ['(none)'])[0];
+    preview.innerHTML = `<div class="upload-preview err-list">Expected .csv, got ${escapeHTML(ext)}.</div>`;
+    return;
+  }
+  if(file.size > MAX_UPLOAD_BYTES){
+    const sizeMb = (file.size / 1024 / 1024).toFixed(1);
+    preview.innerHTML = `<div class="upload-preview err-list">File is ${sizeMb} MB — cap is 50 MB. If your dataset is larger, pre-aggregate to daily granularity (the schema's date column is already daily-level). Drop me a note if you need bigger uploads supported.</div>`;
+    return;
+  }
+  preview.innerHTML = `<div class="upload-preview"><div class="small">Parsing… <span id="parseProgress">0 rows</span></div></div>`;
+  const text = await file.text();
+  const parsed = await parseCSVChunked(text, ({parsed, total}) => {
+    const pp = document.getElementById('parseProgress');
+    if(pp) pp.textContent = `${parsed.toLocaleString()} / ~${total.toLocaleString()} rows`;
+  });
+  const meta = validateUpload(parsed, file.name, file.size);
+  STATE.uploadDraft = { rows: parsed.rows, meta, allErrors: parsed.errors };
+  renderUploadPreview();
+}
+
+function renderUploadPreview(){
+  const preview = document.getElementById('uploadPreview');
+  const applyBtn = document.getElementById('uploadApplyBtn');
+  const draft = STATE.uploadDraft;
+  if(!draft){ preview.innerHTML = ''; return; }
+  const meta = draft.meta;
+  if(meta.fatal){
+    preview.innerHTML = `<div class="upload-preview"><div class="err-list">
+      <strong>Cannot apply — fatal errors:</strong>
+      <ul>${meta.allErrors.slice(0,5).map(e => `<li>Row ${e.row}: ${escapeHTML(e.msg)}</li>`).join('')}</ul>
+      ${meta.allErrors.length > 5 ? `<a onclick="downloadErrorReport()" style="cursor:pointer;color:var(--gold)">Download full error report (${meta.allErrors.length} entries)</a>` : ''}
+      <div class="small" style="margin-top:6px">First row doesn't match expected schema. <a onclick="downloadSampleCSV()" style="cursor:pointer;color:var(--gold)">Download the sample CSV</a> to see the format.</div>
+    </div></div>`;
+    applyBtn.disabled = true;
+    return;
+  }
+  const fullModules = Object.entries(meta.moduleStatus).filter(([k,v]) => v === 'full' || v === 'simulated');
+  const degradedModules = Object.entries(meta.moduleStatus).filter(([k,v]) => v === 'degraded' || v === 'partial' || v === 'unavailable');
+  const html = `<div class="upload-preview">
+    <h4>Parsed: ${meta.rowCount.toLocaleString()} rows from <span class="mono">${escapeHTML(meta.filename)}</span></h4>
+    <div class="stat-row">
+      <div>Date range: <strong>${meta.dateRange[0]} → ${meta.dateRange[1]}</strong></div>
+      <div>Games: <strong>${meta.games.length}</strong> ${meta.games.length<=4?'('+meta.games.map(escapeHTML).join(', ')+')':''}</div>
+      <div>Channels: <strong>${meta.channels.length}</strong></div>
+      <div>Geos: <strong>${meta.geos.length}</strong></div>
+    </div>
+    ${meta.errorCount ? `<div class="err-list">
+      <strong>${meta.errorCount} row-level error${meta.errorCount===1?'':'s'}</strong> ${meta.errorCount > 5 ? '(showing first 5):' : ''}
+      <ul>${meta.sampleErrors.map(e => `<li>Row ${e.row}: ${escapeHTML(e.msg)}</li>`).join('')}</ul>
+      ${meta.errorCount > 5 ? `<a onclick="downloadErrorReport()" style="cursor:pointer;color:var(--gold);font-size:11.5px">+ ${meta.errorCount - 5} more, download full report</a>` : ''}
+      <div class="small" style="margin-top:4px">${(meta.validShare*100).toFixed(1)}% of rows are valid${meta.valid ? '' : ' — Apply disabled because valid share is below 90%'}.</div>
+    </div>` : ''}
+    <h4 style="margin-top:12px">What we'll show you</h4>
+    <div class="grid-2">
+      <div>
+        <div class="small" style="color:var(--good);font-weight:600">Full coverage</div>
+        <ul>${fullModules.map(([k,v]) => `<li>${escapeHTML(k)}${v==='simulated'?' <span class="small">(always simulated)</span>':''}</li>`).join('')}</ul>
+      </div>
+      <div>
+        <div class="small" style="color:var(--warn);font-weight:600">Degraded / unavailable</div>
+        <ul>${degradedModules.length ? degradedModules.map(([k,v]) => `<li>${escapeHTML(k)} <span class="small">(${escapeHTML(v)})</span></li>`).join('') : '<li class="small" style="color:var(--ink-muted);list-style:none;margin-left:-16px">— none —</li>'}</ul>
+      </div>
+    </div>
+    ${meta.degradationNotes.map(n => `<div class="deg-callout">${escapeHTML(n)}</div>`).join('')}
+  </div>`;
+  preview.innerHTML = html;
+  applyBtn.disabled = !meta.valid;
+}
+
+function applyUpload(){
+  const draft = STATE.uploadDraft;
+  if(!draft || !draft.meta.valid) return;
+  STATE.uploadedData = draft.rows;
+  STATE.uploadMeta = draft.meta;
+  STATE.dataSource = 'uploaded';
+  STATE.data = STATE.uploadedData;
+  STATE.uploadDraft = null;
+  // Reset module-local drafts that may reference previous data shape
+  STATE.scenarios = []; STATE.draft = {name:'', rules:[]};
+  STATE.incrementalityTest = null;
+  STATE.creativeAB = null;
+  closeUploadModal();
+  renderDataSourceToggle();
+  renderFilters();
+  resetFilters();
+}
+
+function switchToDemo(){
+  STATE.dataSource = 'demo';
+  STATE.data = STATE.demoData;
+  renderDataSourceToggle();
+  renderFilters();
+  resetFilters();
+}
+
+function clearUpload(){
+  STATE.uploadedData = null;
+  STATE.uploadMeta = null;
+  switchToDemo();
+}
+
+function selectUploadedSource(){
+  if(STATE.uploadedData){
+    STATE.dataSource = 'uploaded';
+    STATE.data = STATE.uploadedData;
+    renderDataSourceToggle();
+    renderFilters();
+    rerender();
+  } else {
+    openUploadModal();
+  }
+}
+
+function renderDataSourceToggle(){
+  const slot = document.getElementById('dataSourceSlot');
+  if(!slot) return;
+  const isDemo = STATE.dataSource === 'demo';
+  const hasUpload = !!STATE.uploadedData;
+  slot.innerHTML = `<div class="seg" title="Data source">
+    <button class="${isDemo?'on':''}" onclick="switchToDemo()">Demo</button>
+    <button class="${!isDemo?'on':''}" onclick="selectUploadedSource()">Uploaded</button>
+    ${hasUpload ? `<span class="filename" title="${escapeHTML(STATE.uploadMeta?.filename || '')} · ${(STATE.uploadMeta?.rowCount||0).toLocaleString()} rows">${escapeHTML(STATE.uploadMeta?.filename || '')}</span>
+      <span class="clear-x" onclick="clearUpload()" title="Clear upload">×</span>` : ''}
+  </div>${!isDemo && hasUpload ? '<a onclick="openUploadModal()" style="cursor:pointer;color:var(--gold-soft);font-size:11px;margin-left:8px">(change…)</a>' : ''}`;
+}
+
 function exportView(){
   const html = "<!doctype html>\n"+document.documentElement.outerHTML;
   const blob = new Blob([html],{type:"text/html"});
@@ -1014,6 +1424,16 @@ function viewPaybackLTV(){
   const rows = applyFilters(STATE.data);
   const total = aggregateBy(rows, _=>"all").get("all") || {spend:0,installs:0,rev_d7:0,rev_d30:0};
   if(!total.installs) return `<div class="card"><h2><span class="num">02</span> Payback & LTV</h2><p>No data in current filter.</p></div>`;
+  // Degradation: pLTV math requires retention_d1 + retention_d30. If either
+  // is absent, skip projection and show a calm message (option (a) from spec).
+  if(!dataFlag('hasRetentionD1') || !dataFlag('hasRetentionD30')){
+    return `<div class="card">
+      <h2><span class="num">02</span> Payback & LTV <span class="sub">retention curve incomplete</span></h2>
+      <div style="background:rgba(214,162,58,.08);border-left:3px solid var(--warn);padding:10px 14px;border-radius:4px;color:var(--ink);line-height:1.5">
+        D1 and/or D30 retention columns not present in upload — pLTV projection and cohort payback are skipped. Module 02 needs <span class="mono">retention_d1</span> and <span class="mono">retention_d30</span> at minimum. ROAS-based metrics (visible in Module 1) still work.
+      </div>
+    </div>`;
+  }
   const proj = projectLTV(total, 180);
   const ltvCac = proj.pLTV / Math.max(0.01, total.cpi);
   const paybackDay = proj.curve.findIndex(v => v >= total.cpi);
@@ -2486,10 +2906,36 @@ function fatigueCurveSVG(concept, popCurve, recentCurve, opts={}){
 function viewCreativeStudio(){
   const rows = applyFilters(STATE.data);
   if(!rows.length) return `<div class="card"><h2><span class="num">04</span> Creative Studio</h2><p>No data in current filter.</p></div>`;
+  // Degradation: uploaded data without creative_id → calm fallback message.
+  if(!dataFlag('hasCreativeId')){
+    return `<div class="card">
+      <h2><span class="num">04</span> Creative Studio <span class="sub">creative-level data not present</span></h2>
+      <div style="background:rgba(214,162,58,.08);border-left:3px solid var(--warn);padding:10px 14px;border-radius:4px;color:var(--ink);line-height:1.5">
+        Creative-level data not present in upload — Module 04 falls back to portfolio-level fatigue heuristic only. The alerts table, fatigue curves, and A/B comparison require <span class="mono">creative_id</span>${dataFlag('hasImpressions')?'':' and <span class="mono">impressions</span>'} columns to be present.
+      </div>
+      <p class="small" style="margin-top:8px">To enable Module 04 in full, your CSV needs at minimum: <span class="mono">creative_id</span>, <span class="mono">concept</span>, <span class="mono">impressions</span>, <span class="mono">creative_age_days</span>. Re-upload via the Demo/Uploaded toggle (top bar) with those columns added, or switch back to demo data.</p>
+    </div>`;
+  }
   const dates = [...new Set(rows.map(r=>r.date))].sort();
   const lastDate = dates[dates.length-1];
   const last7 = dates.slice(-7);
   const last14Set = new Set(dates.slice(-14));
+  // If concept missing, fill with 'unknown' on the fly so downstream code doesn't break
+  if(!dataFlag('hasConcept')){
+    rows.forEach(r => { if(!r.concept) r.concept = 'unknown'; });
+  }
+  // If creative_age_days missing, derive per-creative from earliest row date
+  if(!dataFlag('hasCreativeAge')){
+    const firstSeen = {};
+    for(const r of rows){
+      if(!firstSeen[r.creative_id] || r.date < firstSeen[r.creative_id]) firstSeen[r.creative_id] = r.date;
+    }
+    rows.forEach(r => {
+      const fs = firstSeen[r.creative_id];
+      r.creative_age_days = r.creative_age_days != null ? r.creative_age_days
+        : Math.floor((Date.parse(r.date) - Date.parse(fs)) / 86400000);
+    });
+  }
 
   const cfRisk = computeCreativeFatigueRisk(rows);
   const byCre = cfRisk.byCreative;
@@ -3488,8 +3934,13 @@ function rerender(){
 
 /* ---------- Init ---------- */
 function init(){
-  STATE.data = generateDemoData(90, "2026-05-08");
+  STATE.demoData = generateDemoData(90, "2026-05-08");
+  STATE.uploadedData = null;
+  STATE.uploadMeta = null;
+  STATE.dataSource = 'demo';
+  STATE.data = STATE.demoData;
   renderFilters();
+  renderDataSourceToggle();
   renderTabs();
   rerender();
 }
