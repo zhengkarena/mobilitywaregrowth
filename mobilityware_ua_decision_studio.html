@@ -713,7 +713,7 @@ const TABS = [
   {id:"03", label:"Scenario Planner",   active:true},
   {id:"04", label:"Creative Studio",    active:true},
   {id:"05", label:"Incrementality",     active:true},
-  {id:"06", label:"Competitive",        active:false},
+  {id:"06", label:"Competitive",        active:true},
   {id:"07", label:"AI Co-pilot",        active:true},
   {id:"08", label:"Risk Console",       active:true}
 ];
@@ -1630,6 +1630,29 @@ function buildCopilotContext(){
     });
   }
 
+  // Module 06 competitive threat (light path when no threat is firing).
+  let competitiveThreat;
+  const compData = generateCompetitiveData(90, "2026-05-08");
+  const _threat = detectCompetitiveThreat(compData);
+  if(_threat){
+    const _competitor = COMPETITOR_CATALOG.find(c => c.id === _threat.id);
+    const _nearestMw = nearestMWTitle(_threat.id);
+    const _ourGrowth = mwGrowth28d(mwDailyDownloads(filtered), _nearestMw.id);
+    const _overlapKw = ASO_KEYWORDS.map(kw => ({
+      kw,
+      mwBest: Math.max(...MW_TITLES.map(t => ASO_RANK_MATRIX[t.id]?.[kw] || 0)),
+      compRank: ASO_RANK_MATRIX[_threat.id]?.[kw] || 0
+    })).filter(x => x.compRank >= 50).sort((a,b) => b.mwBest - a.mwBest)[0]?.kw || null;
+    competitiveThreat = {
+      worst_competitor: _competitor.title,
+      publisher: _competitor.publisher,
+      growth_28d_pct: +_threat.growth.toFixed(3),
+      nearest_mw_title: _nearestMw.title,
+      our_growth_28d_pct: +_ourGrowth.toFixed(3),
+      top_overlap_keyword: _overlapKw
+    };
+  }
+
   // Module 04 creative fatigue summary (light path when nothing's flagged).
   let creativeFatigue;
   const cfr = computeCreativeFatigueRisk(filtered);
@@ -1677,6 +1700,7 @@ function buildCopilotContext(){
     cohort_drift: driftSignals,
     ...(scenarioSummaries ? { scenarios: scenarioSummaries } : {}),
     ...(creativeFatigue ? { creative_fatigue: creativeFatigue } : {}),
+    ...(competitiveThreat ? { competitive_threat: competitiveThreat } : {}),
     ...(runningTest ? { running_incrementality_test: runningTest } : {}),
     portfolio_context: {
       totals: portfolioAgg,
@@ -2932,6 +2956,482 @@ function viewIncrementality(){
   </div>`;
 }
 
+/* =========================================================================
+   MODULE 06 — COMPETITIVE INTELLIGENCE
+   Lowest-stakes module in Phase 2 — data is openly simulated, the disclosure
+   banner is structural, and we don't pretend to be a Sensor Tower replica.
+   The point is decision translation: every section turns competitive data
+   into a UA-decision prompt (threat callout + ASO caption).
+
+   The module's Risk Index pulls MobilityWare's median creative age from
+   Module 04's CREATIVE_CATALOG — same single-source-of-truth pattern as
+   Module 04 ↔ Module 08 fatigue. If the catalog drifts, both surfaces
+   move together, by construction.
+
+   No live scraping. No image URLs. No fake thumbnails.
+   ========================================================================= */
+
+const COMPETITOR_CATALOG = [
+  { id:'sol-cash',  title:'Solitaire Cash',              publisher:'Papaya Gaming',   category:'Solitaire' },
+  { id:'sol-smash', title:'Solitaire Smash',             publisher:'Playtika / Wooga',category:'Solitaire' },
+  { id:'sol-gh',    title:'Solitaire Grand Harvest',     publisher:'Playtika',        category:'Solitaire' },
+  { id:'trip-adv',  title:'Solitaire TriPeaks Adventure',publisher:'GSN / Scopely',   category:'TriPeaks'  }
+];
+
+const MW_TITLES = [
+  { id:'mw-sol',  title:'Solitaire by MobilityWare',     category:'Solitaire' },
+  { id:'mw-spi',  title:'Spider Solitaire',              category:'Spider'    },
+  { id:'mw-trip', title:'Solitaire TriPeaks',            category:'TriPeaks'  },
+  { id:'mw-dc',   title:'Solitaire Daily Challenge',     category:'Solitaire' }
+];
+
+const ASO_KEYWORDS = [
+  'solitaire', 'card game', 'tripeaks', 'spider solitaire',
+  'free solitaire', 'klondike', 'patience game', 'solitaire offline'
+];
+
+/* ASO rank strength matrix (1-100, higher = better rank). Hard-coded so
+   contested vs uncontested keywords are deterministic and explainable.
+   Rows = title id (ours + theirs), columns = keyword id, value = strength.
+   Tuned so:
+     - 'tripeaks' is contested between mw-trip and trip-adv (both ≥80)
+     - 'spider solitaire' is mw-spi's uncontested win
+     - 'free solitaire' is the most-contested term (5 titles ≥60)
+     - 'solitaire' is broadly contested (all ≥50)                          */
+const ASO_RANK_MATRIX = {
+  'mw-sol':   { 'solitaire':82, 'card game':70, 'tripeaks':30, 'spider solitaire':45, 'free solitaire':78, 'klondike':75, 'patience game':62, 'solitaire offline':80 },
+  'mw-spi':   { 'solitaire':62, 'card game':55, 'tripeaks':12, 'spider solitaire':92, 'free solitaire':50, 'klondike':40, 'patience game':70, 'solitaire offline':55 },
+  'mw-trip':  { 'solitaire':58, 'card game':48, 'tripeaks':84, 'spider solitaire':18, 'free solitaire':52, 'klondike':35, 'patience game':40, 'solitaire offline':45 },
+  'mw-dc':    { 'solitaire':55, 'card game':50, 'tripeaks':25, 'spider solitaire':22, 'free solitaire':60, 'klondike':45, 'patience game':50, 'solitaire offline':62 },
+  'sol-cash': { 'solitaire':74, 'card game':65, 'tripeaks':28, 'spider solitaire':25, 'free solitaire':82, 'klondike':50, 'patience game':45, 'solitaire offline':50 },
+  'sol-smash':{ 'solitaire':70, 'card game':60, 'tripeaks':22, 'spider solitaire':28, 'free solitaire':70, 'klondike':45, 'patience game':40, 'solitaire offline':48 },
+  'sol-gh':   { 'solitaire':68, 'card game':58, 'tripeaks':30, 'spider solitaire':20, 'free solitaire':65, 'klondike':38, 'patience game':35, 'solitaire offline':42 },
+  'trip-adv': { 'solitaire':50, 'card game':45, 'tripeaks':80, 'spider solitaire':15, 'free solitaire':40, 'klondike':28, 'patience game':32, 'solitaire offline':35 }
+};
+
+/* Per-competitor creative library snapshots (text-only — no thumbnails).
+   4 cards per competitor. Hard-coded for deterministic demo. */
+const COMPETITOR_CREATIVES = {
+  'sol-cash': [
+    { concept:'win-celebration', spend_share:0.42, first_seen_days_ago:6 },
+    { concept:'gameplay-clip',   spend_share:0.28, first_seen_days_ago:14 },
+    { concept:'ugc-testimonial', spend_share:0.18, first_seen_days_ago:9 },
+    { concept:'before-after',    spend_share:0.12, first_seen_days_ago:21 }
+  ],
+  'sol-smash': [
+    { concept:'gameplay-clip',   spend_share:0.40, first_seen_days_ago:18 },
+    { concept:'win-celebration', spend_share:0.30, first_seen_days_ago:25 },
+    { concept:'tutorial-style',  spend_share:0.20, first_seen_days_ago:32 },
+    { concept:'seasonal-themed', spend_share:0.10, first_seen_days_ago:11 }
+  ],
+  'sol-gh': [
+    { concept:'gameplay-clip',   spend_share:0.45, first_seen_days_ago:35 },
+    { concept:'tutorial-style',  spend_share:0.25, first_seen_days_ago:42 },
+    { concept:'before-after',    spend_share:0.20, first_seen_days_ago:28 },
+    { concept:'win-celebration', spend_share:0.10, first_seen_days_ago:50 }
+  ],
+  'trip-adv': [
+    { concept:'win-celebration', spend_share:0.38, first_seen_days_ago:8 },
+    { concept:'seasonal-themed', spend_share:0.32, first_seen_days_ago:5 },
+    { concept:'gameplay-clip',   spend_share:0.20, first_seen_days_ago:13 },
+    { concept:'ugc-testimonial', spend_share:0.10, first_seen_days_ago:19 }
+  ]
+};
+
+/* Generate 90-day daily download/revenue trends per competitor.
+   Solitaire Cash is the hard-coded threat: prior-28d baseline → last-28d
+   ramp to +47%. Others: flat-to-mild growth (5-15%). MobilityWare lines
+   computed separately from Phase-1 demo data so existing modules drive
+   them — the new generator only handles competitors. Seeded RNG (1717)
+   doesn't perturb the existing demo data. */
+function generateCompetitiveData(days=90, endISO='2026-05-08'){
+  srand(1717);
+  const result = {};
+  const end = new Date(endISO+'T00:00:00Z');
+  const start = new Date(end); start.setUTCDate(start.getUTCDate() - (days-1));
+
+  const profiles = {
+    'sol-cash':  { dlBase: 18000, revBase: 42000, growthEnd: 0.47 },  // THREAT TARGET
+    'sol-smash': { dlBase: 22000, revBase: 55000, growthEnd: 0.08 },
+    'sol-gh':    { dlBase: 14000, revBase: 38000, growthEnd: 0.12 },
+    'trip-adv':  { dlBase: 11000, revBase: 28000, growthEnd: 0.06 }
+  };
+
+  for(const c of COMPETITOR_CATALOG){
+    const p = profiles[c.id];
+    const series = [];
+    for(let d=0; d<days; d++){
+      const date = new Date(start); date.setUTCDate(start.getUTCDate()+d);
+      const iso = date.toISOString().slice(0,10);
+      const dow = date.getUTCDay();
+      const weekend = (dow===0||dow===6) ? 1.15 : 1.0;
+      // Last 28 days at growthEnd above prior-28 baseline; step function so
+      // the 28d mean ratio matches growthEnd exactly (a linear ramp would
+      // average to half growthEnd, breaking the threat detection threshold).
+      const daysFromEnd = (days-1) - d;
+      const inRamp = daysFromEnd < 28;
+      const growth = inRamp ? (1 + p.growthEnd) : 1.0;
+      const dl = Math.round(p.dlBase * growth * weekend * (1 + 0.10*randn()));
+      const rev = Math.round(p.revBase * growth * weekend * (1 + 0.12*randn()));
+      series.push({ date: iso, downloads: Math.max(0,dl), revenue: Math.max(0,rev) });
+    }
+    result[c.id] = series;
+  }
+  return result;
+}
+
+/* MobilityWare daily download series, computed from existing Phase-1 demo
+   data (sums installs across all channels/geos/OS per game per day). This
+   ties Module 06's "us" lines to the same data that drives Modules 1-5/8 —
+   no synthetic divergence between modules. */
+function mwDailyDownloads(rows){
+  const result = {};
+  for(const t of MW_TITLES) result[t.id] = {};
+  const titleByGame = {
+    'Solitaire': 'mw-sol',
+    'Spider Solitaire': 'mw-spi',
+    'Solitaire TriPeaks': 'mw-trip',
+    'Solitaire Daily Challenge': 'mw-dc'
+  };
+  for(const r of rows){
+    const id = titleByGame[r.game]; if(!id) continue;
+    if(!result[id][r.date]) result[id][r.date] = {downloads:0, revenue:0};
+    result[id][r.date].downloads += r.installs;
+    result[id][r.date].revenue   += r.cohort_revenue_d7;
+  }
+  const out = {};
+  for(const id of Object.keys(result)){
+    out[id] = Object.entries(result[id])
+      .map(([date, x]) => ({date, downloads:x.downloads, revenue:x.revenue}))
+      .sort((a,b)=>a.date.localeCompare(b.date));
+  }
+  return out;
+}
+
+/* Threat detector: flag competitor whose last-28d download mean is >40%
+   above prior-28d. With Solitaire Cash hardcoded at +47%, this fires
+   deterministically. Returns the worst threat (highest growth) or null. */
+function detectCompetitiveThreat(competitiveData){
+  let worst = null;
+  for(const [id, series] of Object.entries(competitiveData)){
+    if(series.length < 56) continue;
+    const last28 = series.slice(-28), prior28 = series.slice(-56,-28);
+    const lastMean = mean(last28.map(x=>x.downloads));
+    const priorMean = mean(prior28.map(x=>x.downloads));
+    const growth = priorMean > 0 ? (lastMean - priorMean) / priorMean : 0;
+    if(growth > 0.40 && (!worst || growth > worst.growth)){
+      worst = { id, growth, lastMean, priorMean };
+    }
+  }
+  return worst;
+}
+
+/* Map competitor → nearest MobilityWare title by category (Solitaire ↔
+   Solitaire by MobilityWare; TriPeaks ↔ Solitaire TriPeaks; Spider ↔
+   Spider Solitaire). Used to phrase the threat callout. */
+function nearestMWTitle(competitorId){
+  const competitor = COMPETITOR_CATALOG.find(c => c.id === competitorId);
+  if(!competitor) return MW_TITLES[0];
+  // Match by category
+  const match = MW_TITLES.find(t => t.category === competitor.category);
+  return match || MW_TITLES[0];
+}
+
+/* MobilityWare growth on its flagship Solitaire title over same window. */
+function mwGrowth28d(mwData, mwTitleId){
+  const series = mwData[mwTitleId] || [];
+  if(series.length < 56) return 0;
+  const last28 = series.slice(-28), prior28 = series.slice(-56,-28);
+  const lastMean = mean(last28.map(x=>x.downloads));
+  const priorMean = mean(prior28.map(x=>x.downloads));
+  return priorMean > 0 ? (lastMean - priorMean) / priorMean : 0;
+}
+
+/* MobilityWare median creative age (days). Pulls from CREATIVE_CATALOG —
+   same source-of-truth as Module 04. If the catalog changes, this number
+   moves with it, no separate maintenance. */
+function mwMedianCreativeAge(asOfDayIndex=89){
+  const liveAges = CREATIVE_CATALOG
+    .filter(c => c.launch_day <= asOfDayIndex && (asOfDayIndex - c.launch_day) <= CREATIVE_LIFE_DAYS)
+    .map(c => asOfDayIndex - c.launch_day)
+    .sort((a,b)=>a-b);
+  if(!liveAges.length) return 0;
+  const mid = Math.floor(liveAges.length/2);
+  return liveAges.length % 2 === 0 ? (liveAges[mid-1] + liveAges[mid]) / 2 : liveAges[mid];
+}
+
+function competitorMedianCreativeAge(){
+  const allAges = [];
+  for(const cards of Object.values(COMPETITOR_CREATIVES)){
+    for(const c of cards) allAges.push(c.first_seen_days_ago);
+  }
+  allAges.sort((a,b)=>a-b);
+  if(!allAges.length) return 0;
+  const mid = Math.floor(allAges.length/2);
+  return allAges.length % 2 === 0 ? (allAges[mid-1] + allAges[mid]) / 2 : allAges[mid];
+}
+
+/* Risk Index 0-100, rounded to nearest 5. Three weighted components,
+   documented inline in the helper so a code reviewer can trace each
+   number. Round-to-5 because simulated data doesn't merit single-point
+   precision. */
+function computeCompetitiveRiskIndex(competitiveData){
+  // (a) Number of competitors growing >20% in last 28d. Max 30.
+  let growingCount = 0;
+  for(const series of Object.values(competitiveData)){
+    if(series.length < 56) continue;
+    const last28 = series.slice(-28), prior28 = series.slice(-56,-28);
+    const lastMean = mean(last28.map(x=>x.downloads));
+    const priorMean = mean(prior28.map(x=>x.downloads));
+    if(priorMean > 0 && (lastMean - priorMean) / priorMean > 0.20) growingCount++;
+  }
+  const compA = Math.min(growingCount, 5) * 6;
+
+  // (b) Avg max-competitor rank strength on MobilityWare's top 5 keywords.
+  // "Top 5" = the 5 keywords where MobilityWare ranks highest (across mw-* titles).
+  const mwBestRank = {};
+  for(const kw of ASO_KEYWORDS){
+    mwBestRank[kw] = Math.max(...MW_TITLES.map(t => ASO_RANK_MATRIX[t.id]?.[kw] || 0));
+  }
+  const topMwKeywords = ASO_KEYWORDS
+    .map(kw => ({kw, rank: mwBestRank[kw]}))
+    .sort((a,b) => b.rank - a.rank).slice(0, 5).map(x => x.kw);
+  const competitorMaxOnTopMw = topMwKeywords.map(kw =>
+    Math.max(...COMPETITOR_CATALOG.map(c => ASO_RANK_MATRIX[c.id]?.[kw] || 0))
+  );
+  const avgCompMaxRank = mean(competitorMaxOnTopMw);
+  const compB = clamp((avgCompMaxRank - 50) * 0.8, 0, 40);
+
+  // (c) Creative refresh velocity gap. Median MobilityWare live creative age
+  // (from Module 04 catalog) vs median competitor first-seen age. If
+  // competitors refresh more often (younger first-seen ages), gap is positive.
+  const ourMedAge = mwMedianCreativeAge();
+  const theirMedAge = competitorMedianCreativeAge();
+  const gap = ourMedAge - theirMedAge;
+  const compC = clamp(gap * 1.5, 0, 30);
+
+  const total = compA + compB + compC;
+  return {
+    score: Math.round(total / 5) * 5,
+    components: { compA, compB, compC, growingCount, avgCompMaxRank, ourMedAge, theirMedAge, topMwKeywords }
+  };
+}
+
+/* ASO landscape one-liner. Computed deterministically from ASO_RANK_MATRIX.
+   "MobilityWare leads on N of 8; X / Y are uncontested wins; Z is the most
+   contested term." */
+function asoLandscapeCaption(){
+  let mwLeadsCount = 0;
+  const uncontestedWins = [];      // MW lead by >20 points
+  let mostContestedKw = null, maxContestants = 0;
+  for(const kw of ASO_KEYWORDS){
+    const mwBest = Math.max(...MW_TITLES.map(t => ASO_RANK_MATRIX[t.id]?.[kw] || 0));
+    const compBest = Math.max(...COMPETITOR_CATALOG.map(c => ASO_RANK_MATRIX[c.id]?.[kw] || 0));
+    if(mwBest > compBest) mwLeadsCount++;
+    if(mwBest - compBest >= 20) uncontestedWins.push(kw);
+    // Contested = how many titles (across all) have rank ≥ 60 on this keyword
+    const allRanks = [...MW_TITLES.map(t => ASO_RANK_MATRIX[t.id]?.[kw] || 0),
+                      ...COMPETITOR_CATALOG.map(c => ASO_RANK_MATRIX[c.id]?.[kw] || 0)];
+    const contestants = allRanks.filter(r => r >= 60).length;
+    if(contestants > maxContestants){ maxContestants = contestants; mostContestedKw = kw; }
+  }
+  const winsPart = uncontestedWins.length
+    ? `'${uncontestedWins.slice(0,2).join("' and '")}' ${uncontestedWins.length===1?'is':'are'} uncontested win${uncontestedWins.length===1?'':'s'}`
+    : `no uncontested wins`;
+  const contestedPart = mostContestedKw
+    ? `'${mostContestedKw}' is the most contested term across ${maxContestants} titles`
+    : '';
+  return `MobilityWare leads on ${mwLeadsCount} of ${ASO_KEYWORDS.length} tracked keywords; ${winsPart}; ${contestedPart}.`;
+}
+
+function competitiveTrendsSVG(competitiveData, mwData, metric, label){
+  const W = 460, H = 220, padL = 50, padR = 90, padT = 14, padB = 28;
+  const allTitles = [...MW_TITLES.map(t => ({id:t.id, title:t.title, isMW:true})),
+                     ...COMPETITOR_CATALOG.map(c => ({id:c.id, title:c.title, isMW:false}))];
+  const seriesById = {};
+  for(const t of MW_TITLES)              seriesById[t.id] = mwData[t.id] || [];
+  for(const c of COMPETITOR_CATALOG)     seriesById[c.id] = competitiveData[c.id] || [];
+  // Find common date range
+  const allDates = [...new Set([].concat(...Object.values(seriesById).map(s => s.map(x => x.date))))].sort();
+  if(!allDates.length) return svg(W, H, '');
+  const N = allDates.length;
+  const yMax = Math.max(1, ...Object.values(seriesById).flatMap(s => s.map(x => x[metric] || 0))) * 1.1;
+  const X = i => padL + (i/(N-1)) * (W - padL - padR);
+  const Y = v => padT + (1 - v/yMax) * (H - padT - padB);
+  const ink = ['#7a8a82', '#8d9591', '#6e7e76', '#9aa399'];
+
+  let inner = `<text x="${padL}" y="10" fill="var(--ink)" font-size="11" font-weight="600">${label}</text>`;
+  // Y axis ticks
+  inner += `<text x="${padL-4}" y="${padT+4}" text-anchor="end" fill="var(--ink-muted)" font-size="9">${fmtN(yMax)}</text>`;
+  inner += `<text x="${padL-4}" y="${H-padB+3}" text-anchor="end" fill="var(--ink-muted)" font-size="9">0</text>`;
+  inner += `<line x1="${padL}" y1="${H-padB}" x2="${W-padR}" y2="${H-padB}" stroke="var(--rule)"/>`;
+  // X axis ticks (start, mid, end)
+  [0, Math.floor(N/2), N-1].forEach(i => {
+    inner += `<text x="${X(i)}" y="${H-padB+12}" text-anchor="middle" fill="var(--ink-muted)" font-size="9">${allDates[i].slice(5)}</text>`;
+  });
+  // Lines
+  let inkIdx = 0;
+  for(const t of allTitles){
+    const series = seriesById[t.id];
+    if(!series.length) continue;
+    const points = allDates.map((d, i) => {
+      const row = series.find(x => x.date === d);
+      return row ? {x:X(i), y:Y(row[metric] || 0)} : null;
+    }).filter(p => p);
+    if(!points.length) continue;
+    const path = "M " + points.map(p => `${p.x} ${p.y}`).join(" L ");
+    const color = t.isMW ? 'var(--gold)' : ink[inkIdx++ % ink.length];
+    const w = t.isMW ? 2 : 1.2;
+    const opacity = t.isMW ? 1.0 : 0.7;
+    inner += `<path d="${path}" stroke="${color}" stroke-width="${w}" fill="none" opacity="${opacity}"/>`;
+    // Label at right edge
+    const lastPt = points[points.length-1];
+    inner += `<text x="${lastPt.x + 4}" y="${lastPt.y + 3}" fill="${color}" font-size="9" opacity="${opacity}">${escapeHTML(t.title.length > 22 ? t.title.slice(0,21)+'…' : t.title)}</text>`;
+  }
+  return svg(W, H, inner);
+}
+
+function asoMatrixSVG(){
+  const titles = [...MW_TITLES.map(t => ({id:t.id, label:t.title, isMW:true})),
+                  ...COMPETITOR_CATALOG.map(c => ({id:c.id, label:c.title, isMW:false}))];
+  const cell = 38, padL = 220, padT = 110;
+  const W = padL + ASO_KEYWORDS.length * cell + 8;
+  const H = padT + titles.length * cell + 8;
+  // Color: 0..100 → felt → gold-soft → gold for MW rows; ink-muted gradient for competitors
+  const colorFor = (rank, isMW) => {
+    if(rank < 30) return '#234a37';
+    if(rank < 50) return isMW ? '#56492a' : '#3a4a3f';
+    if(rank < 70) return isMW ? '#8d7a2a' : '#576a5e';
+    return isMW ? '#d4af37' : '#7a8a82';
+  };
+  let inner = '';
+  // Column headers (keywords) — rotated
+  ASO_KEYWORDS.forEach((kw, i) => {
+    const x = padL + i*cell + cell/2;
+    inner += `<text x="${x}" y="${padT-6}" fill="var(--ink-dim)" font-size="10" text-anchor="end" transform="rotate(-45,${x},${padT-6})">${escapeHTML(kw)}</text>`;
+  });
+  // Row labels + cells
+  titles.forEach((t, j) => {
+    const y = padT + j*cell;
+    const labelColor = t.isMW ? 'var(--gold)' : 'var(--ink-dim)';
+    const labelWeight = t.isMW ? '600' : '400';
+    inner += `<text x="${padL-8}" y="${y + cell/2 + 3}" fill="${labelColor}" font-weight="${labelWeight}" font-size="10" text-anchor="end">${escapeHTML(t.label)}</text>`;
+    ASO_KEYWORDS.forEach((kw, i) => {
+      const rank = ASO_RANK_MATRIX[t.id]?.[kw] || 0;
+      const x = padL + i*cell;
+      inner += `<rect class="heat-cell" x="${x}" y="${y}" width="${cell-1}" height="${cell-1}" fill="${colorFor(rank, t.isMW)}"/>`;
+      inner += `<text x="${x + cell/2}" y="${y + cell/2 + 3}" fill="var(--ink)" font-size="9" text-anchor="middle">${rank}</text>`;
+    });
+  });
+  return svg(W, H, inner);
+}
+
+function viewCompetitive(){
+  const compData = generateCompetitiveData(90, '2026-05-08');
+  const rows = applyFilters(STATE.data);
+  const mwData = mwDailyDownloads(rows);
+  const threat = detectCompetitiveThreat(compData);
+  const riskIdx = computeCompetitiveRiskIndex(compData);
+  const asoCaption = asoLandscapeCaption();
+
+  // Threat callout w/ defensive concept-count framing
+  let threatBlock = '';
+  if(threat){
+    const competitor = COMPETITOR_CATALOG.find(c => c.id === threat.id);
+    const nearestMw = nearestMWTitle(threat.id);
+    const ourGrowth = mwGrowth28d(mwData, nearestMw.id);
+    const compConcepts = new Set((COMPETITOR_CREATIVES[threat.id] || []).map(c => c.concept)).size;
+    const ourLiveConcepts = new Set(
+      CREATIVE_CATALOG
+        .filter(c => c.launch_day <= 89 && (89 - c.launch_day) <= CREATIVE_LIFE_DAYS)
+        .map(c => c.concept)
+    ).size;
+    const asymmetryMessage = ourLiveConcepts > compConcepts
+      ? `concept diversity is on our side, investigate channel mix specifically`
+      : ourLiveConcepts < compConcepts
+      ? `concept diversity gap suggests creative refresh acceleration`
+      : `concept count is even, look at concept overlap and creative quality`;
+    // Top-overlap keyword: MW's best-ranked keyword where this competitor also ranks ≥ 50
+    const overlapKw = ASO_KEYWORDS.map(kw => ({
+      kw,
+      mwBest: Math.max(...MW_TITLES.map(t => ASO_RANK_MATRIX[t.id]?.[kw] || 0)),
+      compRank: ASO_RANK_MATRIX[threat.id]?.[kw] || 0
+    })).filter(x => x.compRank >= 50).sort((a,b) => b.mwBest - a.mwBest)[0]?.kw || '—';
+
+    threatBlock = `
+      <div style="background:rgba(200,66,58,.10);border:1px solid var(--bad);border-left:3px solid var(--bad);border-radius:4px;padding:10px 14px;margin-top:10px">
+        <div style="color:var(--bad);font-weight:600;margin-bottom:4px">⚠ Competitive threat</div>
+        <div style="color:var(--ink);font-size:13px;line-height:1.5">
+          ${escapeHTML(competitor.title)} downloads up <strong>${(threat.growth*100).toFixed(0)}%</strong> in 28d while ${escapeHTML(nearestMw.title)} ${ourGrowth > 0.02 ? `up ${(ourGrowth*100).toFixed(0)}%` : ourGrowth < -0.02 ? `down ${(-ourGrowth*100).toFixed(0)}%` : 'flat'} — investigate creative strategy / channel mix overlap.
+        </div>
+        <div style="color:var(--ink-dim);font-size:12px;margin-top:6px">
+          Their creative library shows <strong>${compConcepts}</strong> active concepts vs ours at <strong>${ourLiveConcepts}</strong> — ${asymmetryMessage}. Top contested keyword: <span class="mono">${escapeHTML(overlapKw)}</span>.
+        </div>
+      </div>`;
+  }
+
+  // Creative library snapshot grid
+  const libCards = COMPETITOR_CATALOG.map(c => {
+    const cards = COMPETITOR_CREATIVES[c.id] || [];
+    return `<div style="background:var(--felt);border:1px solid var(--rule);border-radius:4px;padding:10px 12px">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px">
+        <strong style="color:var(--ink)">${escapeHTML(c.title)}</strong>
+        <span class="small">${escapeHTML(c.publisher)}</span>
+      </div>
+      <div class="grid" style="grid-template-columns:repeat(2,1fr);gap:6px">
+        ${cards.map(card => `<div style="background:var(--felt-card);border:1px solid var(--rule);border-radius:3px;padding:6px 8px;font-size:11px">
+          <div><span class="pill info" style="font-size:10px;padding:1px 6px">${escapeHTML(card.concept)}</span></div>
+          <div class="small" style="margin-top:4px">${(card.spend_share*100).toFixed(0)}% of spend · first seen ${card.first_seen_days_ago}d ago</div>
+        </div>`).join('')}
+      </div>
+    </div>`;
+  }).join('');
+
+  const riskColor = riskIdx.score < 30 ? 'good' : riskIdx.score <= 60 ? 'warn' : 'bad';
+
+  return `<div class="card">
+    <h2><span class="num">06</span> Competitive Intelligence
+      <span class="sub">trends · creative library · ASO overlap${STATE.riskLens?' · <span class="pill warn">Risk Lens</span>':''}</span>
+    </h2>
+
+    <div style="background:rgba(214,162,58,.08);border:1px solid var(--warn);border-left:3px solid var(--warn);border-radius:4px;padding:10px 14px;margin-bottom:14px;color:var(--warn);font-size:12.5px;line-height:1.5">
+      <strong>Simulated competitive data for demo.</strong> In production, this module wires to Sensor Tower / data.ai / AppMagic APIs. The schema and visualization layer are ready; only the data feed swap is needed.
+    </div>
+
+    <div class="kpi-row">
+      <div class="kpi"><div class="label">Competitors tracked</div><div class="value">${COMPETITOR_CATALOG.length}</div></div>
+      <div class="kpi"><div class="label">Threats firing (>40% growth)</div><div class="value">${threat ? 1 : 0}</div></div>
+      ${STATE.riskLens ? `<div class="kpi"><div class="label">Competitive Risk Index</div><div class="value"><span class="pill ${riskColor}">${riskIdx.score}/100</span></div><div class="small">a:${riskIdx.components.compA} b:${riskIdx.components.compB.toFixed(0)} c:${riskIdx.components.compC.toFixed(0)} · rounded to nearest 5</div></div>` : ''}
+    </div>
+
+    ${threatBlock}
+
+    <h3>Download &amp; revenue trends · 90 days · MobilityWare in <span style="color:var(--gold)">gold</span></h3>
+    <div class="grid" style="grid-template-columns:1fr 1fr;gap:12px">
+      ${competitiveTrendsSVG(compData, mwData, 'downloads', 'Daily downloads')}
+      ${competitiveTrendsSVG(compData, mwData, 'revenue', 'Daily D7 revenue ($)')}
+    </div>
+
+    <h3>Competitor creative library · text-only snapshot</h3>
+    <p class="small">No thumbnails — production wires to Sensor Tower API for image links. Concept tags drawn from the same 6-tag taxonomy as Module 04, so cross-comparison with our own creatives is direct.</p>
+    <div class="grid" style="grid-template-columns:1fr 1fr;gap:10px;margin-top:8px">${libCards}</div>
+
+    <h3>ASO keyword overlap · ranking strength (1-100)</h3>
+    <div style="overflow-x:auto">${asoMatrixSVG()}</div>
+    <p class="small" style="margin-top:6px"><strong>Read:</strong> ${escapeHTML(asoCaption)}</p>
+
+    ${STATE.riskLens ? `<div class="small" style="margin-top:14px;padding:8px 12px;background:var(--felt);border-radius:4px;border-left:3px solid var(--gold)">
+      <strong>Competitive Risk Index breakdown</strong> (Risk Lens detail):
+      <ul style="margin:4px 0 0 16px;padding:0">
+        <li>(a) Competitors growing &gt;20% in 28d: <strong>${riskIdx.components.growingCount}</strong> · contribution <span class="mono">${riskIdx.components.compA}/30</span></li>
+        <li>(b) Avg max-competitor rank on our top 5 keywords: <strong>${riskIdx.components.avgCompMaxRank.toFixed(1)}</strong> · contribution <span class="mono">${riskIdx.components.compB.toFixed(1)}/40</span></li>
+        <li>(c) Creative refresh velocity gap (our median age <strong>${riskIdx.components.ourMedAge}d</strong> vs theirs <strong>${riskIdx.components.theirMedAge}d</strong>): contribution <span class="mono">${riskIdx.components.compC.toFixed(1)}/30</span> · pulled from Module 04 catalog · single source of truth</li>
+      </ul>
+      <div class="small" style="margin-top:4px">Sub-scores aren't rounded; total is rounded to nearest 5 because simulated data doesn't merit single-point precision.</div>
+    </div>` : ''}
+  </div>`;
+}
+
 /* ---------- Stubs for Phase 2 tabs ---------- */
 function viewStub(num,name){
   return `<div class="card">
@@ -2950,7 +3450,7 @@ function renderView(){
     case "03": html = viewScenarioPlanner(); break;
     case "04": html = viewCreativeStudio(); break;
     case "05": html = viewIncrementality(); break;
-    case "06": html = viewStub("06","Competitive"); break;
+    case "06": html = viewCompetitive(); break;
     case "07": html = `<div class="card"><h2><span class="num">07</span> AI Co-pilot
       <span class="sub">decision-grade structured answers · OpenAI · ${STATE.riskLens?'<span class="pill warn">Risk Lens active</span>':'<span class="pill info">Risk Lens off</span>'}</span></h2>
       <p class="lede">The Co-pilot lives permanently in the right rail so it's available from any tab. This page documents what it does, what it sees, and — when Risk Lens is on — what extra rules are being enforced on its behavior.</p>
