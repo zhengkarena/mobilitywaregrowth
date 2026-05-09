@@ -150,6 +150,37 @@ hr.rule{border:none;border-top:1px solid var(--rule);margin:14px 0}
 .rules-table td{padding:4px 6px}
 .compare-table td, .compare-table th{padding:6px 10px}
 .compare-table .small{margin-left:6px}
+/* Chip dropdown — replaces native <select multiple> so OS-locale doesn't
+   leak placeholder text (e.g., "选择了4项" on macOS Chinese Safari). */
+.chip-dropdown{position:relative;display:inline-block}
+.chip-trigger{background:var(--felt-light);color:var(--ink);border:1px solid var(--rule);
+  padding:5px 24px 5px 10px;border-radius:4px;font:inherit;cursor:pointer;
+  font-variant-numeric:tabular-nums;min-width:100px;text-align:left;position:relative}
+.chip-trigger:after{content:"▾";position:absolute;right:8px;top:50%;transform:translateY(-50%);
+  color:var(--ink-muted);font-size:10px}
+.chip-trigger:hover{border-color:var(--gold-soft)}
+.chip-trigger.open{border-color:var(--gold);background:var(--felt)}
+.chip-menu{position:absolute;top:calc(100% + 4px);left:0;background:var(--felt-card);
+  border:1px solid var(--gold);border-radius:4px;box-shadow:var(--shadow);
+  min-width:160px;max-height:280px;overflow-y:auto;padding:4px;z-index:50;display:none}
+.chip-menu.open{display:block}
+.chip-menu .opt{display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:3px;
+  cursor:pointer;font-size:12.5px;color:var(--ink-dim);user-select:none}
+.chip-menu .opt:hover{background:var(--felt);color:var(--ink)}
+.chip-menu .opt.sel{color:var(--ink)}
+.chip-menu .opt .check{width:14px;height:14px;display:inline-block;border:1px solid var(--rule);
+  border-radius:2px;flex-shrink:0;background:transparent;text-align:center;line-height:12px;
+  font-size:10px;color:var(--felt-deep);font-weight:700}
+.chip-menu .opt.sel .check{background:var(--gold);border-color:var(--gold)}
+.chip-menu .opt.sel .check:before{content:"✓"}
+.chip-menu .menu-foot{display:flex;gap:6px;padding:6px 4px 2px;border-top:1px solid var(--rule);
+  margin-top:4px}
+.chip-menu .menu-foot button{flex:1;background:transparent;color:var(--ink-dim);
+  border:1px solid var(--rule);font-size:11px;padding:3px 6px}
+.chip-menu .menu-foot button:hover{color:var(--ink);border-color:var(--gold-soft)}
+.date-input{background:var(--felt-light);color:var(--ink);border:1px solid var(--rule);
+  padding:5px 8px;border-radius:4px;font:inherit;width:108px;font-variant-numeric:tabular-nums}
+.date-input::placeholder{color:var(--ink-muted)}
 .seg{display:inline-flex;border:1px solid var(--rule);border-radius:4px;overflow:hidden;font-size:12px}
 .seg button{padding:5px 10px;background:transparent;color:var(--ink-dim);border:none;border-right:1px solid var(--rule);cursor:pointer;border-radius:0}
 .seg button:last-child{border-right:none}
@@ -507,8 +538,12 @@ function aggregateBy(rows, keyFn){
 }
 
 /* ---------- SVG primitives (kept lean — per-module charts compose these) ---------- */
-function svg(w,h,inner,extra=""){
-  return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid meet" ${extra} style="width:100%;height:auto;display:block">${inner}</svg>`;
+function svg(w,h,inner,extra="",maxW=null){
+  // maxW (optional, in px) caps the rendered SVG width so it doesn't scale
+  // unboundedly when its parent container is wider than the design size.
+  // Default null preserves prior behavior (SVG fills parent width).
+  const mw = maxW != null ? `;max-width:${maxW}px` : '';
+  return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid meet" ${extra} style="width:100%;height:auto;display:block${mw}">${inner}</svg>`;
 }
 function axisY(x,yT,h,ticks,fmt){
   let s = `<g class="axis"><line x1="${x}" y1="${yT}" x2="${x}" y2="${yT+h}"/>`;
@@ -685,38 +720,130 @@ function projectLTV(g, horizonDays=180){
    Multi-select via toggle pills; date range via two ISO inputs; a "reset"
    pill restores all. Cheap, accessible enough.
    ========================================================================= */
+function formatFilterDisplay(active, total, dimNoun){
+  if(!active.length) return 'None';
+  if(active.length === total) return 'All ' + dimNoun;
+  if(active.length <= 2) return active.join(', ');
+  return active.length + ' of ' + total + ' selected';
+}
+
+function parseDateInput(value, currentValue){
+  // Strict ISO YYYY-MM-DD only. Bad input → silent rollback to current value.
+  // (Option (a) from the preamble — minimum noise, no inline error UI.)
+  const v = (value || '').trim();
+  if(v === '') return null;
+  if(/^\d{4}-\d{2}-\d{2}$/.test(v)){
+    const [y,m,d] = v.split('-').map(Number);
+    if(m >= 1 && m <= 12 && d >= 1 && d <= 31) return v;
+  }
+  return currentValue == null ? null : currentValue;
+}
+
+function closeFilterMenus(exceptKey){
+  document.querySelectorAll('.chip-menu.open').forEach(m => {
+    if(m.getAttribute('data-key') !== exceptKey) m.classList.remove('open');
+  });
+  document.querySelectorAll('.chip-trigger.open').forEach(t => {
+    if(t.getAttribute('data-key') !== exceptKey) t.classList.remove('open');
+  });
+}
+
+function toggleFilterMenu(key){
+  const menu = document.querySelector('.chip-menu[data-key="'+key+'"]');
+  const trig = document.querySelector('.chip-trigger[data-key="'+key+'"]');
+  if(!menu || !trig) return;
+  const wasOpen = menu.classList.contains('open');
+  closeFilterMenus(wasOpen ? null : key);
+  menu.classList.toggle('open', !wasOpen);
+  trig.classList.toggle('open', !wasOpen);
+}
+
+function toggleFilterValue(key, value){
+  const allSet = { games:GAMES, channels:CHANNELS, geos:GEOS, os:OS_LIST }[key];
+  const cur = STATE.filters[key];
+  const set = new Set(cur);
+  if(set.has(value)) set.delete(value); else set.add(value);
+  // Don't allow reducing to zero — modules expect ≥1 value per dimension.
+  // If user unchecks the last item, revert to all selected (matches prior behavior).
+  STATE.filters[key] = set.size ? [...set] : [...allSet];
+  // Refresh the trigger label and the option's checkmark in place (no full
+  // rerender, which would close the menu).
+  const trig = document.querySelector('.chip-trigger[data-key="'+key+'"] .chip-label');
+  const dimNoun = { games:'games', channels:'channels', geos:'geos', os:'OS' }[key];
+  if(trig) trig.textContent = formatFilterDisplay(STATE.filters[key], allSet.length, dimNoun);
+  document.querySelectorAll('.chip-menu[data-key="'+key+'"] .opt').forEach(opt => {
+    const v = opt.getAttribute('data-value');
+    opt.classList.toggle('sel', STATE.filters[key].includes(v));
+  });
+  rerender();
+}
+
+function selectAllFilter(key){
+  STATE.filters[key] = [...({ games:GAMES, channels:CHANNELS, geos:GEOS, os:OS_LIST }[key])];
+  renderFilters(); // full re-render of the filter bar to reflect all-checked
+  // Re-open the menu since renderFilters resets it
+  const menu = document.querySelector('.chip-menu[data-key="'+key+'"]');
+  const trig = document.querySelector('.chip-trigger[data-key="'+key+'"]');
+  if(menu && trig){ menu.classList.add('open'); trig.classList.add('open'); }
+  rerender();
+}
+
+function clearAllFilter(key){
+  // "Clear" actually means "select all" semantically — modules need ≥1 value.
+  // Same as selectAllFilter; kept as a separate label for UX clarity.
+  selectAllFilter(key);
+}
+
+// Document-level click listener to close menus on outside click.
+// Installed once via init(); re-installing is a no-op because the listener
+// looks for live DOM elements at click time.
+let _filterClickListenerInstalled = false;
+function installFilterClickListener(){
+  if(_filterClickListenerInstalled) return;
+  _filterClickListenerInstalled = true;
+  document.addEventListener('click', (e) => {
+    if(!e.target.closest('.chip-dropdown')) closeFilterMenus(null);
+  });
+}
+
 function renderFilters(){
   const el = document.getElementById("filters");
   const f = STATE.filters;
+  installFilterClickListener();
+  const dropdown = (key, label, opts, dimNoun, minWidth) => {
+    const active = STATE.filters[key];
+    const display = formatFilterDisplay(active, opts.length, dimNoun);
+    return `<label>${label}</label>
+      <div class="chip-dropdown">
+        <button type="button" class="chip-trigger" data-key="${key}" style="min-width:${minWidth}px"
+                onclick="toggleFilterMenu('${key}')">
+          <span class="chip-label">${escapeHTML(display)}</span>
+        </button>
+        <div class="chip-menu" data-key="${key}">
+          ${opts.map(o => `<div class="opt ${active.includes(o)?'sel':''}" data-value="${escapeHTML(o)}"
+                                onclick="event.stopPropagation();toggleFilterValue('${key}','${escapeHTML(o).replace(/'/g,"\\'")}')">
+              <span class="check"></span><span>${escapeHTML(o)}</span>
+            </div>`).join('')}
+          <div class="menu-foot">
+            <button type="button" onclick="event.stopPropagation();selectAllFilter('${key}')">All</button>
+          </div>
+        </div>
+      </div>`;
+  };
   el.innerHTML = `
-    <label>Game</label>
-    <select multiple size="1" id="fGames" style="min-width:120px"></select>
-    <label>Channel</label>
-    <select multiple size="1" id="fChannels" style="min-width:120px"></select>
-    <label>Geo</label>
-    <select multiple size="1" id="fGeos" style="min-width:90px"></select>
-    <label>OS</label>
-    <select multiple size="1" id="fOS" style="min-width:80px"></select>
+    ${dropdown('games',    'Game',    GAMES,    'games',    140)}
+    ${dropdown('channels', 'Channel', CHANNELS, 'channels', 140)}
+    ${dropdown('geos',     'Geo',     GEOS,     'geos',     110)}
+    ${dropdown('os',       'OS',      OS_LIST,  'OS',        90)}
     <label>From</label>
-    <input type="date" id="fFrom" value="${f.dateFrom||''}">
+    <input type="text" class="date-input" id="fFrom" maxlength="10" placeholder="YYYY-MM-DD" value="${f.dateFrom||''}"
+           onchange="STATE.filters.dateFrom = parseDateInput(this.value, STATE.filters.dateFrom); this.value = STATE.filters.dateFrom||''; rerender();">
     <label>To</label>
-    <input type="date" id="fTo" value="${f.dateTo||''}">
+    <input type="text" class="date-input" id="fTo" maxlength="10" placeholder="YYYY-MM-DD" value="${f.dateTo||''}"
+           onchange="STATE.filters.dateTo = parseDateInput(this.value, STATE.filters.dateTo); this.value = STATE.filters.dateTo||''; rerender();">
     <button class="ghost" onclick="resetFilters()">Reset</button>
   `;
-  const fill = (id, opts, sel)=>{
-    const s=document.getElementById(id);
-    s.innerHTML = opts.map(o=>`<option value="${o}" ${sel.includes(o)?'selected':''}>${o}</option>`).join('');
-    s.onchange = ()=>{
-      const v=[...s.selectedOptions].map(o=>o.value);
-      const key = id==='fGames'?'games':id==='fChannels'?'channels':id==='fGeos'?'geos':'os';
-      STATE.filters[key] = v.length?v:[...({games:GAMES,channels:CHANNELS,geos:GEOS,os:OS_LIST}[key])];
-      rerender();
-    };
-  };
-  fill('fGames',GAMES,f.games); fill('fChannels',CHANNELS,f.channels);
-  fill('fGeos',GEOS,f.geos);    fill('fOS',OS_LIST,f.os);
-  document.getElementById('fFrom').onchange = e => { STATE.filters.dateFrom = e.target.value || null; rerender(); };
-  document.getElementById('fTo').onchange   = e => { STATE.filters.dateTo   = e.target.value || null; rerender(); };
+  return; // (legacy fill() block no longer needed — chip dropdowns render fully above)
 }
 function resetFilters(){
   STATE.filters = { games:[...GAMES], channels:[...CHANNELS], geos:[...GEOS], os:[...OS_LIST], dateFrom:null, dateTo:null };
@@ -1383,8 +1510,11 @@ function viewBudgetAllocator(){
 
   // Saturation chart for top 4 cells by recommended spend
   const top4 = [...cells].sort((a,b)=>b.rec_s-a.rec_s).slice(0,4);
+  // CSS Grid (not flex-wrap) so 4 charts share row width instead of each
+  // child SVG (width:100%) taking a full row. minmax(280px,1fr) lets the
+  // grid auto-fit on narrower viewports.
   const satChartHTML = `
-    <div class="row" style="gap:12px;flex-wrap:wrap;margin-top:6px">
+    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;margin-top:6px">
       ${top4.map(c => satCurveSVG(c, 280, 150)).join('')}
     </div>
     <div class="legend">
@@ -1531,7 +1661,10 @@ function satCurveSVG(c, W, H){
     <text x="${padL}" y="10" fill="var(--ink)" font-size="11" font-weight="600">${c.game} · ${c.channel}</text>
     <text x="${W-padR}" y="10" fill="var(--ink-muted)" font-size="9" text-anchor="end">a=$${fmtN(c.fit.a)} b=${c.fit.b.toExponential(1)}${c.fit.fallback?' (prior)':''}</text>
     <text x="${W/2}" y="${H-3}" fill="var(--ink-muted)" font-size="9" text-anchor="middle">daily spend (USD)</text>`;
-  return svg(W,H,inner);
+  // maxW=320 caps each saturation chart at design size. Without this, in a
+  // wide grid track the SVG would scale up unboundedly and the internal
+  // text (Y-axis %, title, parameter line) would balloon proportionally.
+  return svg(W, H, inner, "", 320);
 }
 
 function toggleWhy(tr){
