@@ -146,6 +146,10 @@ svg{display:block;max-width:100%;height:auto}
 .bar-comp .v{position:absolute;right:4px;top:0;font-size:10.5px;color:var(--ink);line-height:14px}
 hr.rule{border:none;border-top:1px solid var(--rule);margin:14px 0}
 .section-mark{color:var(--suit-red);margin-right:6px}
+.rules-table select, .rules-table input{padding:3px 6px;font-size:12px}
+.rules-table td{padding:4px 6px}
+.compare-table td, .compare-table th{padding:6px 10px}
+.compare-table .small{margin-left:6px}
 </style>
 </head>
 <body>
@@ -352,7 +356,10 @@ const STATE = {
   riskLens: false,
   activeTab: "01",
   apiKey: localStorage.getItem("mw_uads_openai_key") || null,
-  copilot: { lastResponse:null, loading:false, error:null, model:"gpt-4o-mini" }
+  copilot: { lastResponse:null, loading:false, error:null, model:"gpt-4o-mini" },
+  scenarios: [],   // saved scenarios (max 3) — ephemeral, no localStorage
+  draft: { name:'', rules:[] },
+  compareDelta: true   // Module 03 "Compare to baseline" toggle, default ON
 };
 
 function applyFilters(rows){
@@ -615,7 +622,7 @@ function resetFilters(){
 const TABS = [
   {id:"01", label:"Budget Allocator",   active:true},
   {id:"02", label:"Payback & LTV",      active:true},
-  {id:"03", label:"Scenario Planner",   active:false},
+  {id:"03", label:"Scenario Planner",   active:true},
   {id:"04", label:"Creative Studio",    active:false},
   {id:"05", label:"Incrementality",     active:false},
   {id:"06", label:"Competitive",        active:false},
@@ -1032,6 +1039,141 @@ function paybackChartSVG(proj, cpi, bands, riskLens){
 }
 
 /* =========================================================================
+   MODULE 03 — SCENARIO PLANNER
+   Rule-based modifications to current allocation, projected forward via
+   Monte Carlo on the saturation curves (Module 1) and channel volatilities,
+   with cohort payback reusing Module 2's projectLTV (single source of
+   truth — no math duplication).
+
+   Rule types:
+     scale: filter cells {game?, channel?, geo?, os?} → multiply spend by X
+     shift: filter cells → move pct of their spend to a single destination
+            channel, preserving game/geo/os of the source cell
+
+   Cells operate at full (game, channel, geo, os) granularity so geo/OS-
+   constrained rules apply precisely. Saturation curves remain at (game,
+   channel) — we aggregate before projecting.
+   ========================================================================= */
+function matchesRuleFilter(cell, f){
+  for(const dim of ['game','channel','geo','os']){
+    if(f[dim] && f[dim].length && !f[dim].includes(cell[dim])) return false;
+  }
+  return true;
+}
+
+function buildBaselineCells(rows, last7){
+  const map = new Map();
+  const recent = rows.filter(r => last7.includes(r.date));
+  for(const r of recent){
+    const k = r.game+'|'+r.channel+'|'+r.geo+'|'+r.os;
+    let c = map.get(k);
+    if(!c){ c = {game:r.game, channel:r.channel, geo:r.geo, os:r.os, spend:0}; map.set(k, c); }
+    c.spend += r.spend_usd;
+  }
+  return [...map.values()].map(c => ({...c, spend: c.spend / Math.max(1, last7.length)}));
+}
+
+function applyScenarioRules(baselineCells, rules){
+  const out = baselineCells.map(c => ({...c}));
+  const dropped = []; // { reason, dollars } for warnings in UI
+  for(const rule of rules){
+    if(rule.type === 'scale'){
+      for(const c of out){
+        if(matchesRuleFilter(c, rule.filter)) c.spend *= Math.max(0, rule.multiplier);
+      }
+    } else if(rule.type === 'shift'){
+      // Two-pass to avoid double-counting if filter overlaps destination channel.
+      const moves = [];
+      for(const c of out){
+        if(matchesRuleFilter(c, rule.filter) && c.channel !== rule.toChannel){
+          const amt = c.spend * clamp(rule.pct, 0, 1);
+          moves.push({game:c.game, geo:c.geo, os:c.os, amt});
+          c.spend -= amt;
+        }
+      }
+      for(const m of moves){
+        // ASA is iOS-only in our data — Android dollars routed to ASA have
+        // no destination saturation curve. Drop with a surfaced warning.
+        if(rule.toChannel === 'ASA' && m.os === 'Android'){
+          dropped.push({reason:'ASA Android (iOS-only channel)', dollars:m.amt});
+          continue;
+        }
+        let dest = out.find(c => c.game===m.game && c.channel===rule.toChannel && c.geo===m.geo && c.os===m.os);
+        if(!dest){
+          dest = {game:m.game, channel:rule.toChannel, geo:m.geo, os:m.os, spend:0};
+          out.push(dest);
+        }
+        dest.spend += m.amt;
+      }
+    }
+  }
+  return { cells: out, dropped };
+}
+
+/* Monte Carlo projection.
+   Returns daily revenue point estimates + cumulative D30 revenue P5/P50/P95
+   bands per day over the horizon. Cohort payback comes from projectLTV
+   (Module 2) on a synthesized scenario-cohort, so the math stays single-
+   source-of-truth. */
+function projectScenario(cells, fits, totalAgg, horizonDays=90, sims=1000){
+  const byGC = new Map();
+  let totalDaily = 0;
+  for(const c of cells){
+    const k = c.game+'||'+c.channel;
+    let g = byGC.get(k);
+    if(!g){ g = {key:k, spend:0, fit:fits[k]}; byGC.set(k, g); }
+    g.spend += c.spend;
+    totalDaily += c.spend;
+  }
+  const ggCells = [...byGC.values()].filter(g => g.fit);
+  const dailyExpRev7 = sum(ggCells.map(g => g.fit.a*(1-Math.exp(-g.fit.b*g.spend))));
+  const dailyExpRev30 = dailyExpRev7 * 1.85;
+  const blendedRoasD7  = totalDaily > 0 ? dailyExpRev7  / totalDaily : 0;
+  const blendedRoasD30 = totalDaily > 0 ? dailyExpRev30 / totalDaily : 0;
+  const cpi = totalAgg.cpi || 4;
+  const dailyInstalls = totalDaily / Math.max(0.01, cpi);
+  // Synthesize a scenario cohort and reuse Module 2's projectLTV verbatim.
+  const synthCohort = {
+    installs: Math.max(1, dailyInstalls * 30),
+    rev_d7:   dailyExpRev7 * 30,
+    ret_d1:   totalAgg.ret_d1,
+    ret_d7:   totalAgg.ret_d7,
+    ret_d30:  totalAgg.ret_d30
+  };
+  const proj = projectLTV(synthCohort, 180);
+  const paybackIdx = proj.curve.findIndex(v => v >= cpi);
+  const paybackDays = paybackIdx === -1 ? 999 : paybackIdx + 1;
+
+  // Monte Carlo: per-cell ROAS shock by channel volatility + ±10% systemic shock.
+  srand(303);
+  const cumPerDay = []; for(let d=0; d<horizonDays; d++) cumPerDay.push([]);
+  for(let s=0; s<sims; s++){
+    const sysShock = 1 + clamp(randn()*0.10, -0.30, 0.30);
+    let dailyRev30Sim = 0;
+    for(const g of ggCells){
+      const ch = g.key.split('||')[1];
+      const vol = (CHANNEL_PRIORS[ch]?.vol) || 0.15;
+      const shock = 1 + clamp(randn()*vol, -0.7, 1.0);
+      dailyRev30Sim += g.fit.a*(1-Math.exp(-g.fit.b*g.spend)) * shock * 1.85;
+    }
+    dailyRev30Sim *= sysShock;
+    let cum = 0;
+    for(let d=0; d<horizonDays; d++){ cum += dailyRev30Sim; cumPerDay[d].push(cum); }
+  }
+  const bands = cumPerDay.map(col => ({
+    p05: quantile(col, 0.05),
+    p50: quantile(col, 0.50),
+    p95: quantile(col, 0.95)
+  }));
+  return {
+    totalDaily, dailyExpRev7, dailyExpRev30,
+    blendedRoasD7, blendedRoasD30, dailyInstalls,
+    paybackDays, cpi, pLTV: proj.pLTV,
+    horizonDays, bands
+  };
+}
+
+/* =========================================================================
    MODULE 08 — RISK CONSOLE
    Built to resonate with Michael's portfolio risk background. Sections:
    1) Concentration (HHI cell-level + channel-level)
@@ -1392,6 +1534,32 @@ function buildCopilotContext(){
     os: STATE.filters.os.length===OS_LIST.length?"all":STATE.filters.os,
     date_range: [dates[0]||null, dates[dates.length-1]||null]
   };
+  // Scenario summaries (Module 03). Light projection (200 sims) — only when
+  // scenarios exist, so we don't pay the cost on every Co-pilot call by default.
+  let scenarioSummaries;
+  if(STATE.scenarios && STATE.scenarios.length){
+    const fits = fitSaturationCurves(filtered);
+    const baseline = buildBaselineCells(filtered, dates.slice(-7));
+    const baseProj = projectScenario(baseline, fits, filteredAgg, 90, 200);
+    const baseP50_90d = baseProj.bands[89].p50;
+    scenarioSummaries = STATE.scenarios.map(s => {
+      const applied = applyScenarioRules(baseline, s.rules);
+      const p = projectScenario(applied.cells, fits, filteredAgg, 90, 200);
+      const p5_90d = p.bands[89].p05;
+      const p50_90d = p.bands[89].p50;
+      return {
+        name: s.name,
+        rules_count: s.rules.length,
+        daily_spend_vs_baseline_pct: +(p.totalDaily / Math.max(1,baseProj.totalDaily) - 1).toFixed(3),
+        blended_roas_d30: +p.blendedRoasD30.toFixed(3),
+        payback_days: p.paybackDays,
+        revenue_90d_p50: Math.round(p50_90d),
+        revenue_90d_p5:  Math.round(p5_90d),
+        downside_vs_baseline: p5_90d < baseP50_90d  // true = scenario P5 below baseline P50
+      };
+    });
+  }
+
   return {
     filter: filterDesc,
     risk_lens: STATE.riskLens,
@@ -1404,6 +1572,7 @@ function buildCopilotContext(){
     },
     anomalies_top3: anomalies.slice(0,3),
     cohort_drift: driftSignals,
+    ...(scenarioSummaries ? { scenarios: scenarioSummaries } : {}),
     portfolio_context: {
       totals: portfolioAgg,
       by_game: portfolioBreakdown
@@ -1596,6 +1765,262 @@ function riskLensRulesTable(){
   </tr>`).join('');
 }
 
+/* =========================================================================
+   MODULE 03 — SCENARIO PLANNER (view + handlers)
+   ========================================================================= */
+function srAddRule(type){
+  STATE.draft.rules.push(type==='scale'
+    ? {type:'scale', filter:{}, multiplier:1.0}
+    : {type:'shift', filter:{}, toChannel:'ASA', pct:0.5});
+  rerender();
+}
+function srRemoveRule(idx){ STATE.draft.rules.splice(idx,1); rerender(); }
+function srSetRuleType(idx, t){
+  const r = STATE.draft.rules[idx];
+  if(t === 'scale') STATE.draft.rules[idx] = {type:'scale', filter:r.filter||{}, multiplier:1.0};
+  else STATE.draft.rules[idx] = {type:'shift', filter:r.filter||{}, toChannel:'ASA', pct:0.5};
+  rerender();
+}
+function srSetFilter(idx, dim, val){
+  const r = STATE.draft.rules[idx];
+  if(val === '__any__') delete r.filter[dim]; else r.filter[dim] = [val];
+}
+function srSetField(idx, field, val){
+  const r = STATE.draft.rules[idx];
+  if(field === 'multiplier' || field === 'pct') r[field] = +val; else r[field] = val;
+}
+function srSetDraftName(v){ STATE.draft.name = v; }
+function srSaveScenario(){
+  const draft = STATE.draft;
+  if(!draft.rules.length){ alert('Add at least one rule before saving.'); return; }
+  if(!draft.name.trim()) draft.name = 'Scenario '+String.fromCharCode(65+STATE.scenarios.length);
+  if(STATE.scenarios.length >= 3) STATE.scenarios.shift();
+  STATE.scenarios.push({ name: draft.name, rules: JSON.parse(JSON.stringify(draft.rules)) });
+  STATE.draft = {name:'', rules:[]};
+  rerender();
+}
+function srRemoveScenario(idx){ STATE.scenarios.splice(idx,1); rerender(); }
+function srToggleCompare(){ STATE.compareDelta = !STATE.compareDelta; rerender(); }
+function srLoadDemoScenario(){
+  // The interview-moment scenario: shift TriPeaks BR Meta → ASA, 100%.
+  STATE.draft = {
+    name: 'Shift TriPeaks BR · Meta→ASA',
+    rules: [{ type:'shift',
+              filter:{game:['Solitaire TriPeaks'], geo:['BR'], channel:['Meta']},
+              toChannel:'ASA', pct:1.0 }]
+  };
+  rerender();
+}
+
+function viewScenarioPlanner(){
+  const rows = applyFilters(STATE.data);
+  if(!rows.length) return `<div class="card"><h2><span class="num">03</span> Scenario Planner</h2><p>No data in current filter.</p></div>`;
+  const dates = [...new Set(rows.map(r=>r.date))].sort();
+  const last7 = dates.slice(-7);
+  const fits = fitSaturationCurves(rows);
+  const totalAgg = aggregateBy(rows, _=>"all").get("all");
+  const baseline = buildBaselineCells(rows, last7);
+  const baseProj = projectScenario(baseline, fits, totalAgg, 90, 500);
+
+  // Project each saved scenario relative to current filter / baseline.
+  const projected = STATE.scenarios.map(s => {
+    const applied = applyScenarioRules(baseline, s.rules);
+    const proj = projectScenario(applied.cells, fits, totalAgg, 90, 500);
+    return {...s, applied, proj};
+  });
+
+  // ---- Rule editor rows ----
+  const dimSelect = (idx, dim, current) => {
+    const opts = {game:GAMES, channel:CHANNELS, geo:GEOS, os:OS_LIST}[dim];
+    return `<select onchange="srSetFilter(${idx},'${dim}',this.value)">
+      <option value="__any__" ${!current?'selected':''}>any</option>
+      ${opts.map(o=>`<option value="${escapeHTML(o)}" ${o===current?'selected':''}>${escapeHTML(o)}</option>`).join('')}
+    </select>`;
+  };
+  const ruleRows = STATE.draft.rules.map((r,i)=>{
+    const action = r.type === 'scale'
+      ? `<input type="number" step="0.05" min="0" value="${r.multiplier}"
+                onchange="srSetField(${i},'multiplier',this.value)" style="width:70px"/> ×`
+      : `→ <select onchange="srSetField(${i},'toChannel',this.value)">
+          ${CHANNELS.map(c=>`<option ${c===r.toChannel?'selected':''} value="${escapeHTML(c)}">${escapeHTML(c)}</option>`).join('')}
+        </select>
+        <input type="number" step="5" min="0" max="100" value="${Math.round(r.pct*100)}"
+               onchange="srSetField(${i},'pct',this.value/100)" style="width:60px"/>%`;
+    return `<tr>
+      <td><select onchange="srSetRuleType(${i},this.value)">
+        <option value="scale" ${r.type==='scale'?'selected':''}>scale</option>
+        <option value="shift" ${r.type==='shift'?'selected':''}>shift</option>
+      </select></td>
+      <td>${dimSelect(i,'game',r.filter.game?.[0])}</td>
+      <td>${dimSelect(i,'channel',r.filter.channel?.[0])}</td>
+      <td>${dimSelect(i,'geo',r.filter.geo?.[0])}</td>
+      <td>${dimSelect(i,'os',r.filter.os?.[0])}</td>
+      <td>${action}</td>
+      <td><button class="ghost" onclick="srRemoveRule(${i})" title="Remove rule">×</button></td>
+    </tr>`;
+  }).join('');
+
+  // ---- Comparison grid ----
+  const fmtRoas = v => fmtPct(v,1);
+  const dPct = (cur, base) => base===0 ? 0 : (cur-base)/base;
+  const dollarDelta = (cur, base) => cur - base;
+  const cell = (cur, base, formatter, deltaFmt='pct') => {
+    const abs = formatter(cur);
+    if(!STATE.compareDelta || base === undefined) return `<span>${abs}</span>`;
+    if(deltaFmt === 'days'){
+      const d = cur - base;
+      const cls = d<0 ? 'diff-up' : d>0 ? 'diff-down' : '';
+      return `<span>${abs} <span class="small ${cls}">${d===0?'±0':(d>0?'+':'')+d.toFixed(0)+'d'}</span></span>`;
+    }
+    const d = dPct(cur, base);
+    const cls = d>0 ? 'diff-up' : d<0 ? 'diff-down' : '';
+    return `<span>${abs} <span class="small ${cls}">${fmtSignedPct(d)}</span></span>`;
+  };
+  const compareTable = `
+    <table class="compare-table">
+      <thead><tr>
+        <th></th>
+        <th>Baseline</th>
+        ${projected.map((s,i)=>`<th>${escapeHTML(s.name)} <button class="ghost" style="padding:1px 6px;font-size:11px" onclick="srRemoveScenario(${i})" title="Remove">×</button></th>`).join('')}
+      </tr></thead>
+      <tbody>
+        <tr><td>Daily spend</td>
+          <td class="r mono">${fmt$k(baseProj.totalDaily)}</td>
+          ${projected.map(s=>`<td class="r mono">${cell(s.proj.totalDaily, baseProj.totalDaily, fmt$k)}</td>`).join('')}
+        </tr>
+        <tr><td>Daily installs</td>
+          <td class="r mono">${fmtN(baseProj.dailyInstalls)}</td>
+          ${projected.map(s=>`<td class="r mono">${cell(s.proj.dailyInstalls, baseProj.dailyInstalls, fmtN)}</td>`).join('')}
+        </tr>
+        <tr><td>Blended D7 ROAS</td>
+          <td class="r mono">${fmtRoas(baseProj.blendedRoasD7)}</td>
+          ${projected.map(s=>`<td class="r mono">${cell(s.proj.blendedRoasD7, baseProj.blendedRoasD7, fmtRoas)}</td>`).join('')}
+        </tr>
+        <tr><td>Blended D30 ROAS</td>
+          <td class="r mono">${fmtRoas(baseProj.blendedRoasD30)}</td>
+          ${projected.map(s=>`<td class="r mono">${cell(s.proj.blendedRoasD30, baseProj.blendedRoasD30, fmtRoas)}</td>`).join('')}
+        </tr>
+        <tr><td>Expected daily revenue (D30)</td>
+          <td class="r mono">${fmt$k(baseProj.dailyExpRev30)}</td>
+          ${projected.map(s=>`<td class="r mono">${cell(s.proj.dailyExpRev30, baseProj.dailyExpRev30, fmt$k)}</td>`).join('')}
+        </tr>
+        <tr><td>Cohort payback</td>
+          <td class="r mono">${baseProj.paybackDays>180?'>180':baseProj.paybackDays}d</td>
+          ${projected.map(s=>`<td class="r mono">${cell(s.proj.paybackDays, baseProj.paybackDays, v=>(v>180?'>180':v)+'d', 'days')}</td>`).join('')}
+        </tr>
+        <tr><td>30-day total revenue (P50)</td>
+          <td class="r mono">${fmt$k(baseProj.bands[29].p50)}</td>
+          ${projected.map(s=>`<td class="r mono">${cell(s.proj.bands[29].p50, baseProj.bands[29].p50, fmt$k)}</td>`).join('')}
+        </tr>
+        <tr><td>60-day total revenue (P50)</td>
+          <td class="r mono">${fmt$k(baseProj.bands[59].p50)}</td>
+          ${projected.map(s=>`<td class="r mono">${cell(s.proj.bands[59].p50, baseProj.bands[59].p50, fmt$k)}</td>`).join('')}
+        </tr>
+        <tr><td>90-day total revenue (P50)</td>
+          <td class="r mono">${fmt$k(baseProj.bands[89].p50)}</td>
+          ${projected.map(s=>`<td class="r mono">${cell(s.proj.bands[89].p50, baseProj.bands[89].p50, fmt$k)}</td>`).join('')}
+        </tr>
+        ${STATE.riskLens ? `<tr class="lens-row"><td>90-day revenue · P5 (worst case)</td>
+          <td class="r mono">${fmt$k(baseProj.bands[89].p05)}</td>
+          ${projected.map(s=>{
+            const stress = s.proj.bands[89].p05 < baseProj.bands[89].p50;
+            return `<td class="r mono ${stress?'diff-down':''}" style="${stress?'font-weight:600':''}">${cell(s.proj.bands[89].p05, baseProj.bands[89].p05, fmt$k)}</td>`;
+          }).join('')}
+        </tr>` : ''}
+      </tbody>
+    </table>`;
+
+  // ---- Per-scenario fan charts ----
+  const fanCards = projected.map((s,i)=>{
+    const stress = STATE.riskLens && s.proj.bands[89].p05 < baseProj.bands[89].p50;
+    return `<div class="card" style="padding:12px">
+      <h2 style="font-size:14px;margin-bottom:6px">${escapeHTML(s.name)}
+        <span class="sub" style="font-size:11px">${s.rules.length} rule${s.rules.length===1?'':'s'} · ${s.applied.dropped.length?`<span class="diff-down">${s.applied.dropped.length} cells dropped</span>`:'no drops'}</span>
+      </h2>
+      ${stress ? `<div class="pill bad" style="display:block;padding:6px 10px;margin-bottom:8px">Downside risk: this plan can underperform doing nothing in the bottom 5% of outcomes (P5 $${fmtN(s.proj.bands[89].p05)} &lt; baseline P50 $${fmtN(baseProj.bands[89].p50)}).</div>` : ''}
+      ${fanChartSVG(s.proj.bands, baseProj.bands, STATE.riskLens)}
+      <div class="small" style="margin-top:6px">${ruleSummary(s.rules)}</div>
+      ${s.applied.dropped.length ? `<div class="small diff-down" style="margin-top:4px">⚠ Dropped: ${s.applied.dropped.map(d=>`$${fmtN(d.dollars)} (${d.reason})`).join('; ')}</div>` : ''}
+    </div>`;
+  }).join('');
+
+  return `<div class="card">
+    <h2><span class="num">03</span> Scenario Planner
+      <span class="sub">rule-based modifications · 1000-sim Monte Carlo · 90-day fan</span></h2>
+    <p class="lede">Define scaling and shifting rules, project forward, save up to 3 for side-by-side comparison. Saturation curves come from Module 1; cohort payback reuses Module 2's <span class="mono">projectLTV</span> verbatim.</p>
+
+    <h3>Scenario builder</h3>
+    <div class="row">
+      <input type="text" placeholder="Scenario name" value="${escapeHTML(STATE.draft.name)}"
+             oninput="srSetDraftName(this.value)" style="flex:1;min-width:200px"/>
+      <button class="ghost" onclick="srAddRule('scale')">+ scale rule</button>
+      <button class="ghost" onclick="srAddRule('shift')">+ shift rule</button>
+      <button class="ghost" onclick="srLoadDemoScenario()" title="Loads: shift TriPeaks BR Meta→ASA 100%">↺ demo scenario</button>
+      <button class="primary" onclick="srSaveScenario()">Save scenario</button>
+    </div>
+    ${STATE.draft.rules.length ? `
+      <table class="rules-table" style="margin-top:8px">
+        <thead><tr><th>Action</th><th>Game</th><th>Channel</th><th>Geo</th><th>OS</th><th>Effect</th><th></th></tr></thead>
+        <tbody>${ruleRows}</tbody>
+      </table>` : `<p class="small" style="margin-top:8px">No rules in draft. Add a scale or shift rule above, or click "demo scenario" for a pre-built example.</p>`}
+
+    <h3>Comparison ${STATE.scenarios.length ? `(${STATE.scenarios.length}/3 saved)` : ''}
+      <label class="toggle ${STATE.compareDelta?'on':''}" style="float:right;font-size:12px" onclick="srToggleCompare()"><span class="knob"></span><span>Compare to baseline</span></label>
+    </h3>
+    ${STATE.scenarios.length ? compareTable : `<p class="small">Save a scenario to populate the comparison.</p>`}
+
+    ${STATE.scenarios.length ? `<h3>Cumulative D30 revenue · 90-day fan (P5 / P50 / P95)</h3>
+      <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:12px">${fanCards}</div>` : ''}
+  </div>`;
+}
+
+function ruleSummary(rules){
+  return rules.map(r=>{
+    const f = Object.entries(r.filter||{}).filter(([_,v])=>v&&v.length).map(([k,v])=>k+':'+v.join(',')).join(' · ') || 'all cells';
+    if(r.type === 'scale') return `<span class="pill info">${r.multiplier}× ${f}</span>`;
+    return `<span class="pill info">shift ${Math.round(r.pct*100)}% of {${f}} → ${r.toChannel}</span>`;
+  }).join(' ');
+}
+
+/* Fan chart: cumulative D30 revenue P5/P50/P95 over horizon, with baseline
+   P50 as a reference dashed line. Reuses the band-polygon technique from
+   Module 02 but generalized to take an external reference series. */
+function fanChartSVG(bands, baselineBands, riskLens){
+  const W=420, H=200, padL=58, padR=10, padT=12, padB=24;
+  const N = bands.length;
+  const yMax = Math.max(bands[N-1].p95, baselineBands[N-1].p95) * 1.05;
+  const X = d => padL + (d/(N-1))*(W-padL-padR);
+  const Y = v => padT + (1 - v/yMax)*(H-padT-padB);
+  const linePath = arr => "M "+arr.map((v,i)=>X(i)+" "+Y(v)).join(" L ");
+  const bandPoly = (lo,hi)=>{
+    const pts = [];
+    bands.forEach((b,i)=>pts.push(X(i)+","+Y(b[hi])));
+    for(let i=N-1;i>=0;i--) pts.push(X(i)+","+Y(bands[i][lo]));
+    return `<polygon points="${pts.join(' ')}"/>`;
+  };
+  const yTicks = [0, yMax/2, yMax];
+  let inner = `${gridY(padL, W-padL-padR, padT, H-padT-padB, yTicks)}
+               ${axisY(padL, padT, H-padT-padB, yTicks, v=>fmt$k(v))}
+               <g fill="rgba(212,175,55,.10)">${bandPoly('p05','p95')}</g>
+               <path d="${linePath(bands.map(b=>b.p50))}" stroke="var(--gold)" stroke-width="2" fill="none"/>
+               <path d="${linePath(baselineBands.map(b=>b.p50))}" stroke="var(--ink-muted)" stroke-width="1.2" stroke-dasharray="4 3" fill="none"/>
+               ${riskLens ? `<path d="${linePath(bands.map(b=>b.p05))}" stroke="var(--bad)" stroke-width="1.5" fill="none" stroke-dasharray="3 2"/>` : ''}`;
+  inner += `<g class="axis"><line x1="${padL}" y1="${H-padB}" x2="${W-padR}" y2="${H-padB}"/>`;
+  [0,30,60,90].forEach(d=>{
+    if(d > N-1) return;
+    inner += `<text x="${X(d)}" y="${H-padB+13}" text-anchor="middle">D${d}</text>
+              <line x1="${X(d)}" y1="${H-padB}" x2="${X(d)}" y2="${H-padB+4}"/>`;
+  });
+  inner += `</g>`;
+  // Mini legend
+  inner += `<g font-size="9.5" fill="var(--ink-muted)">
+    <rect x="${padL}" y="2" width="8" height="8" fill="var(--gold)"/><text x="${padL+11}" y="9">scenario P50</text>
+    <line x1="${padL+85}" y1="6" x2="${padL+98}" y2="6" stroke="var(--ink-muted)" stroke-dasharray="3 2"/><text x="${padL+101}" y="9">baseline P50</text>
+    ${riskLens ? `<line x1="${padL+165}" y1="6" x2="${padL+178}" y2="6" stroke="var(--bad)" stroke-dasharray="3 2"/><text x="${padL+181}" y="9">scenario P5</text>` : ''}
+  </g>`;
+  return svg(W, H, inner);
+}
+
 /* ---------- Stubs for Phase 2 tabs ---------- */
 function viewStub(num,name){
   return `<div class="card">
@@ -1611,7 +2036,7 @@ function renderView(){
   switch(STATE.activeTab){
     case "01": html = viewBudgetAllocator(); break;
     case "02": html = viewPaybackLTV(); break;
-    case "03": html = viewStub("03","Scenario Planner"); break;
+    case "03": html = viewScenarioPlanner(); break;
     case "04": html = viewStub("04","Creative Studio"); break;
     case "05": html = viewStub("05","Incrementality"); break;
     case "06": html = viewStub("06","Competitive"); break;
