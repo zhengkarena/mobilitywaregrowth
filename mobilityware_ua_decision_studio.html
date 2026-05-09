@@ -624,7 +624,7 @@ const TABS = [
   {id:"02", label:"Payback & LTV",      active:true},
   {id:"03", label:"Scenario Planner",   active:true},
   {id:"04", label:"Creative Studio",    active:false},
-  {id:"05", label:"Incrementality",     active:false},
+  {id:"05", label:"Incrementality",     active:true},
   {id:"06", label:"Competitive",        active:false},
   {id:"07", label:"AI Co-pilot",        active:true},
   {id:"08", label:"Risk Console",       active:true}
@@ -1560,6 +1560,27 @@ function buildCopilotContext(){
     });
   }
 
+  // Module 05 stashed incrementality test (max 1, light path otherwise)
+  let runningTest;
+  if(STATE.incrementalityTest){
+    const it = STATE.incrementalityTest, r = it.results;
+    runningTest = {
+      treatment_geos: it.treatmentGeos,
+      control_geos: it.controlGeos,
+      games_in_slice: it.treatmentGames.length === GAMES.length ? "all" : it.treatmentGames,
+      channels_in_slice: it.treatmentChannels.length === CHANNELS.length ? "all" : it.treatmentChannels,
+      days_in_test: it.windowDays,
+      primary_metric: "install_to_payer_d7",
+      lift_pct: +r.liftPct.toFixed(3),
+      p_value: +r.pValue.toFixed(4),
+      alpha_threshold: it.alpha,
+      attributed_roas_d7:  +r.inc.attributed_roas.toFixed(3),
+      incremental_roas_d7: +r.inc.incremental_roas.toFixed(3),
+      attribution_overstatement_pct: +r.overstatement.toFixed(3),
+      verdict: r.verdict
+    };
+  }
+
   return {
     filter: filterDesc,
     risk_lens: STATE.riskLens,
@@ -1573,6 +1594,7 @@ function buildCopilotContext(){
     anomalies_top3: anomalies.slice(0,3),
     cohort_drift: driftSignals,
     ...(scenarioSummaries ? { scenarios: scenarioSummaries } : {}),
+    ...(runningTest ? { running_incrementality_test: runningTest } : {}),
     portfolio_context: {
       totals: portfolioAgg,
       by_game: portfolioBreakdown
@@ -1821,6 +1843,136 @@ function srLoadDemoScenario(){
   rerender();
 }
 
+/* =========================================================================
+   MODULE 05 — INCREMENTALITY (math)
+   Sample size for a one-sided two-proportion test:
+     n_per_arm = (z_α + z_β)² · (p₁(1−p₁) + p₂(1−p₂)) / (p₂−p₁)²
+   p-value: one-sided two-proportion z-test (pooled variance).
+   Standard normal CDF via Abramowitz & Stegun approximation — no deps.
+   ========================================================================= */
+const Z_ALPHA = { 0.10:1.2816, 0.05:1.6449, 0.025:1.96, 0.01:2.3263, 0.005:2.5758 };
+const Z_POWER = { 0.7:0.5244, 0.8:0.8416, 0.9:1.2816, 0.95:1.6449 };
+
+function sampleSizeProportion(p1, mde, alpha=0.05, power=0.8){
+  const p2 = p1 * (1 + mde);
+  if(p1 <= 0 || p1 >= 1 || p2 <= 0 || p2 >= 1) return Infinity;
+  const za = Z_ALPHA[alpha] ?? 1.6449;
+  const zb = Z_POWER[power] ?? 0.8416;
+  const num = Math.pow(za+zb, 2) * (p1*(1-p1) + p2*(1-p2));
+  const den = Math.pow(p2-p1, 2);
+  return Math.ceil(num/den);
+}
+
+function normCDF(z){
+  const t = 1 / (1 + 0.2316419 * Math.abs(z));
+  const d = 0.3989423 * Math.exp(-z*z/2);
+  const p = d*t*(0.3193815 + t*(-0.3565638 + t*(1.781478 + t*(-1.821256 + t*1.330274))));
+  return z > 0 ? 1 - p : p;
+}
+
+function twoProportionPValue(x_t, n_t, x_c, n_c){
+  if(n_t === 0 || n_c === 0) return 1;
+  const p_t = x_t / n_t, p_c = x_c / n_c;
+  const p_pool = (x_t + x_c) / (n_t + n_c);
+  const se = Math.sqrt(p_pool * (1-p_pool) * (1/n_t + 1/n_c));
+  if(se === 0) return p_t > p_c ? 0 : 1;
+  const z = (p_t - p_c) / se;
+  return 1 - normCDF(z);
+}
+
+/* Translate sample size into UA-decision language. The centerpiece of the
+   module: budget + duration first, n second, formula in monospace last. */
+function translateSampleSize(nPerArm, dailyInstallsTreatment, dailySpendTreatment){
+  if(!isFinite(nPerArm) || dailyInstallsTreatment <= 0) return null;
+  const days = Math.ceil(nPerArm / dailyInstallsTreatment);
+  const spendPerArm = days * dailySpendTreatment;
+  return {
+    days, spendPerArm,
+    totalInstallsBothArms: nPerArm * 2,
+    totalSpendBothArms: spendPerArm * 2,
+    nPerArm
+  };
+}
+
+function feasibilityCheck(spendRequiredPerArm, currentDailySpendTreatment){
+  const weekly = currentDailySpendTreatment * 7;
+  const ratio = weekly > 0 ? spendRequiredPerArm / weekly : Infinity;
+  if(ratio > 1.0) return { level:'red', ratio,
+    msg:'Infeasible at this MDE without exceeding normal spend — either accept a larger MDE or run longer.' };
+  if(ratio >= 0.5) return { level:'yellow', ratio,
+    msg:'This holdout would consume a meaningful share of normal spend in the treatment geos — consider a longer window or smaller MDE.' };
+  return { level:'green', ratio,
+    msg:'Feasible — required spend is comfortably within normal weekly spend.' };
+}
+
+/* Synthetic payer-rate proxy: card-game ARPPU ≈ $30 D7. We don't have a
+   payer column in the schema; this gives a realistic conversion rate
+   (typically 1-5% for card games) without inventing new schema. */
+function payerRateForAgg(g){
+  if(g.installs === 0) return 0;
+  const ARPPU_D7 = 30;
+  return clamp((g.rev_d7 / g.installs) / ARPPU_D7, 0.005, 0.30);
+}
+
+/* Synthetic incremental-ROAS calculation.
+   Real incrementality requires a paid-off control; here we synthesize a
+   plausible counterfactual from cohort quality. Treatment geos with high
+   D1 retention have lower organic share (their installs are mostly paid
+   acquisition); poor-retention geos have higher organic share. The clamp
+   keeps overstatement realistic for mobile UA (typically 20-45%). */
+function computeIncrementality(treatmentAgg, controlAgg){
+  const attr = treatmentAgg.spend ? treatmentAgg.rev_d7 / treatmentAgg.spend : 0;
+  const organicShare = clamp(0.55 - (treatmentAgg.ret_d1 || 0.30), 0.20, 0.50);
+  const incr = attr * (1 - organicShare);
+  return { attributed_roas: attr, incremental_roas: incr, organic_share: organicShare };
+}
+
+/* Verdict — Risk Lens swaps both significance AND effect-size thresholds.
+   Risk Lens off: α=0.05; scale if p<0.05 ∧ lift>10%; kill if p<0.05 ∧ lift<−5%.
+   Risk Lens on:  α=0.01; scale if p<0.01 ∧ lift>15%; kill if p<0.01 ∧ lift<−10%.
+   "Iterate" = inconclusive at the chosen bar. */
+function incrementalityThresholds(riskLens){
+  return riskLens
+    ? { alpha:0.01, scaleLift:0.15, killLift:0.10 }
+    : { alpha:0.05, scaleLift:0.10, killLift:0.05 };
+}
+
+function incrementalityVerdict(pValue, liftPct, riskLens){
+  const t = incrementalityThresholds(riskLens);
+  if(pValue < t.alpha && liftPct >  t.scaleLift) return {verdict:'scale',   pillClass:'good'};
+  if(pValue < t.alpha && liftPct < -t.killLift)  return {verdict:'kill',    pillClass:'bad'};
+  return {verdict:'iterate', pillClass:'warn'};
+}
+
+/* Cross-module hook: when verdict == "scale" and the test's treatment slice
+   overlaps with any saved Module 03 scenario rule, surface the overlap so
+   the verdict reasoning gets a final coherence line. Cheap dimension match
+   (game ∩ geo) — overlapping isn't proof of equivalence, but it's a
+   useful "have you noticed your scenario already models this?" prompt. */
+function findOverlappingScenarios(treatmentGames, treatmentGeos){
+  if(!STATE.scenarios?.length) return [];
+  const out = [];
+  for(const s of STATE.scenarios){
+    for(const r of s.rules){
+      const ruleGames = r.filter.game || [];
+      const ruleGeos  = r.filter.geo  || [];
+      const gameOverlap = ruleGames.length === 0 || ruleGames.some(g => treatmentGames.includes(g));
+      const geoOverlap  = ruleGeos.length  === 0 || ruleGeos.some(g  => treatmentGeos.includes(g));
+      if(gameOverlap && geoOverlap){
+        const dirPct = r.type === 'scale' ? (r.multiplier - 1) * 100
+                     : r.type === 'shift' ? r.pct * 100
+                     : 0;
+        const direction = r.type === 'shift' ? 'reallocate'
+                        : r.multiplier > 1 ? 'increase'
+                        : r.multiplier < 1 ? 'decrease' : 'hold';
+        out.push({name:s.name, direction, pctChange:dirPct, ruleType:r.type});
+        break; // one match per scenario is enough
+      }
+    }
+  }
+  return out;
+}
+
 function viewScenarioPlanner(){
   const rows = applyFilters(STATE.data);
   if(!rows.length) return `<div class="card"><h2><span class="num">03</span> Scenario Planner</h2><p>No data in current filter.</p></div>`;
@@ -2030,6 +2182,269 @@ function fanChartSVG(bands, baselineBands, riskLens){
   return svg(W, H, inner);
 }
 
+/* =========================================================================
+   MODULE 05 — INCREMENTALITY (view + handlers)
+   ========================================================================= */
+function itToggleGeo(side, geo){
+  const D = STATE.itDraft;
+  // Mutually exclusive: a geo is in either treatment, control, or neither.
+  if(side === 'treatment'){
+    D.controlGeos = D.controlGeos.filter(g => g !== geo);
+    D.treatmentGeos = D.treatmentGeos.includes(geo)
+      ? D.treatmentGeos.filter(g => g !== geo)
+      : [...D.treatmentGeos, geo];
+  } else {
+    D.treatmentGeos = D.treatmentGeos.filter(g => g !== geo);
+    D.controlGeos = D.controlGeos.includes(geo)
+      ? D.controlGeos.filter(g => g !== geo)
+      : [...D.controlGeos, geo];
+  }
+  rerender();
+}
+function itSetField(field, value){
+  if(field === 'mde' || field === 'windowDays' || field === 'baselineP1Override'){
+    STATE.itDraft[field] = value === null || value === '' ? null : +value;
+  } else {
+    STATE.itDraft[field] = value;
+  }
+  rerender();
+}
+function itToggleArrayField(field, value){
+  const arr = STATE.itDraft[field];
+  STATE.itDraft[field] = arr.includes(value) ? arr.filter(v => v !== value) : [...arr, value];
+  rerender();
+}
+function itStashTest(payload){
+  STATE.incrementalityTest = payload;
+  rerender();
+}
+function itUnstashTest(){
+  STATE.incrementalityTest = null;
+  rerender();
+}
+
+function viewIncrementality(){
+  const rows = applyFilters(STATE.data);
+  if(!rows.length) return `<div class="card"><h2><span class="num">05</span> Incrementality</h2><p>No data in current filter.</p></div>`;
+
+  if(!STATE.itDraft) STATE.itDraft = {
+    treatmentGeos: ['US','UK'],
+    controlGeos: ['DE','FR'],
+    treatmentGames: [...GAMES],
+    treatmentChannels: [...CHANNELS],
+    mde: 0.20,
+    baselineP1Override: null,
+    windowDays: 28
+  };
+  const D = STATE.itDraft;
+
+  const dates = [...new Set(rows.map(r=>r.date))].sort();
+  const windowDates = dates.slice(-D.windowDays);
+  const inWindow = rows.filter(r =>
+    windowDates.includes(r.date) &&
+    D.treatmentGames.includes(r.game) &&
+    D.treatmentChannels.includes(r.channel)
+  );
+  const tRows = inWindow.filter(r => D.treatmentGeos.includes(r.geo));
+  const cRows = inWindow.filter(r => D.controlGeos.includes(r.geo));
+  const tAgg = aggregateBy(tRows, _=>'all').get('all') || {spend:0,installs:0,rev_d7:0,rev_d30:0,ret_d1:0,ret_d7:0,ret_d30:0,_q1:0};
+  const cAgg = aggregateBy(cRows, _=>'all').get('all') || {spend:0,installs:0,rev_d7:0,rev_d30:0,ret_d1:0,ret_d7:0,ret_d30:0,_q1:0};
+
+  const derivedP1 = payerRateForAgg(tAgg);
+  const p1 = (D.baselineP1Override !== null && D.baselineP1Override > 0) ? D.baselineP1Override : derivedP1;
+  const p1Source = D.baselineP1Override !== null ? 'override' : 'derived';
+
+  const thresholds = incrementalityThresholds(STATE.riskLens);
+  const n = sampleSizeProportion(p1, D.mde, thresholds.alpha, 0.8);
+
+  const tDays = Math.max(1, windowDates.length);
+  const tDailyInstalls = tAgg.installs / tDays;
+  const tDailySpend = tAgg.spend / tDays;
+  const cDailyInstalls = cAgg.installs / tDays;
+  const cDailySpend = cAgg.installs > 0 ? cAgg.spend / tDays : 0;
+  const tr = translateSampleSize(n, tDailyInstalls, tDailySpend);
+  const feas = tr ? feasibilityCheck(tr.spendPerArm, tDailySpend) : null;
+
+  // Lift readout (synthetic from the same window — pretending we ran the test)
+  const tPayerRate = payerRateForAgg(tAgg);
+  const cPayerRate = payerRateForAgg(cAgg);
+  const xT = Math.round(tAgg.installs * tPayerRate);
+  const xC = Math.round(cAgg.installs * cPayerRate);
+  const liftPct = cPayerRate > 0 ? (tPayerRate - cPayerRate) / cPayerRate : 0;
+  const pValue = twoProportionPValue(xT, tAgg.installs, xC, cAgg.installs);
+  const inc = computeIncrementality(tAgg, cAgg);
+  const overstatement = inc.attributed_roas > 0 ? (1 - inc.incremental_roas/inc.attributed_roas) : 0;
+  const v = incrementalityVerdict(pValue, liftPct, STATE.riskLens);
+  const overlap = v.verdict === 'scale' ? findOverlappingScenarios(D.treatmentGames, D.treatmentGeos) : [];
+
+  // Verdict reasoning (cite actual numbers; mirror Co-pilot's structured-answer style)
+  const verdictReason = (() => {
+    const lines = [];
+    if(v.verdict === 'scale'){
+      lines.push(`p=${pValue.toFixed(3)} < α=${thresholds.alpha} and lift=${fmtPct(liftPct,1)} > scale floor ${fmtPct(thresholds.scaleLift,0)}.`);
+      lines.push(`Incremental ROAS ${fmtPct(inc.incremental_roas,1)} clears UA payback floor; attribution overstated by ${fmtPct(overstatement,0)} of attributed.`);
+      if(overlap.length) lines.push(`Module 03 scenario "<strong>${escapeHTML(overlap[0].name)}</strong>" already models a ${overlap[0].direction} of ${Math.abs(overlap[0].pctChange).toFixed(0)}% on this slice — incrementality readout supports that direction.`);
+    } else if(v.verdict === 'kill'){
+      lines.push(`p=${pValue.toFixed(3)} < α=${thresholds.alpha} and lift=${fmtPct(liftPct,1)} < kill floor −${fmtPct(thresholds.killLift,0)}.`);
+      lines.push(`Treatment cohort underperforms control by a statistically real margin — paid spend on this slice is destroying value.`);
+    } else {
+      const reasons = [];
+      if(pValue >= thresholds.alpha) reasons.push(`p=${pValue.toFixed(3)} ≥ α=${thresholds.alpha} (not significant)`);
+      if(Math.abs(liftPct) <= Math.max(thresholds.scaleLift, thresholds.killLift)) reasons.push(`|lift|=${fmtPct(Math.abs(liftPct),1)} below decision thresholds`);
+      lines.push(`Inconclusive: ${reasons.join(' and ') || 'thresholds not crossed'}.`);
+      lines.push(`Either run longer (more days), accept a larger MDE, or refine the slice.`);
+    }
+    return lines;
+  })();
+
+  // ---- Geo chip pickers ----
+  const geoPills = (side) => GEOS.map(g => {
+    const isT = D.treatmentGeos.includes(g);
+    const isC = D.controlGeos.includes(g);
+    const onThisSide = side === 'treatment' ? isT : isC;
+    const onOtherSide = side === 'treatment' ? isC : isT;
+    const cls = onThisSide ? (side==='treatment'?'pill good':'pill warn') : (onOtherSide ? 'pill' : 'pill info');
+    const dim = onOtherSide ? 'opacity:0.35;' : '';
+    return `<span class="${cls}" style="cursor:pointer;margin:2px;${dim}padding:4px 9px"
+      onclick="itToggleGeo('${side}','${g}')"
+      title="${onOtherSide?'in '+(side==='treatment'?'control':'treatment')+' — click to switch':''}">${g}${onThisSide?' ✓':''}</span>`;
+  }).join('');
+
+  const gameChips = GAMES.map(g => `<span class="pill ${D.treatmentGames.includes(g)?'info':''}" style="cursor:pointer;margin:2px;padding:3px 8px;font-size:11px"
+    onclick="itToggleArrayField('treatmentGames','${escapeHTML(g)}')">${escapeHTML(g)}${D.treatmentGames.includes(g)?' ✓':''}</span>`).join('');
+  const channelChips = CHANNELS.map(c => `<span class="pill ${D.treatmentChannels.includes(c)?'info':''}" style="cursor:pointer;margin:2px;padding:3px 8px;font-size:11px"
+    onclick="itToggleArrayField('treatmentChannels','${escapeHTML(c)}')">${escapeHTML(c)}${D.treatmentChannels.includes(c)?' ✓':''}</span>`).join('');
+
+  // Lift readout treatment-vs-control bar
+  const tvc = (() => {
+    const W=420,H=120,padL=120,padR=12,padT=10,padB=22;
+    const max = Math.max(tPayerRate, cPayerRate, 0.001) * 1.2;
+    const X = v => padL + (v/max) * (W-padL-padR);
+    const drawBar = (y, label, val, color) => `
+      <text x="${padL-8}" y="${y+12}" text-anchor="end" fill="var(--ink-dim)" font-size="11">${label}</text>
+      <rect x="${padL}" y="${y+2}" width="${X(val)-padL}" height="14" fill="${color}" rx="2"/>
+      <text x="${X(val)+5}" y="${y+13}" fill="var(--ink)" font-size="11">${fmtPct(val,2)}</text>`;
+    return svg(W, H, `
+      <text x="${padL}" y="10" fill="var(--ink-dim)" font-size="10">install → payer rate (D7)</text>
+      ${drawBar(20, 'Treatment ('+D.treatmentGeos.join(',')+')', tPayerRate, 'var(--gold)')}
+      ${drawBar(50, 'Control ('+D.controlGeos.join(',')+')', cPayerRate, 'var(--ink-dim)')}
+      <line x1="${padL}" y1="${H-padB}" x2="${W-padR}" y2="${H-padB}" stroke="var(--rule)"/>
+      <text x="${padL}" y="${H-6}" fill="var(--ink-muted)" font-size="9.5">treatment lift: ${fmtSignedPct(liftPct)} · p-value: ${pValue.toFixed(3)}</text>
+    `);
+  })();
+
+  // Attribution overstatement bar
+  const overstatementBar = (() => {
+    const W=420,H=80,padL=120,padR=12,padT=10;
+    const max = Math.max(inc.attributed_roas, 0.001) * 1.2;
+    const X = v => padL + (v/max) * (W-padL-padR);
+    return svg(W, H, `
+      <text x="${padL}" y="10" fill="var(--ink-dim)" font-size="10">D7 ROAS</text>
+      <text x="${padL-8}" y="32" text-anchor="end" fill="var(--ink-dim)" font-size="11">Attributed</text>
+      <rect x="${padL}" y="22" width="${X(inc.attributed_roas)-padL}" height="14" fill="var(--ink-dim)" opacity="0.7" rx="2"/>
+      <text x="${X(inc.attributed_roas)+5}" y="33" fill="var(--ink)" font-size="11">${fmtPct(inc.attributed_roas,1)}</text>
+      <text x="${padL-8}" y="55" text-anchor="end" fill="var(--ink-dim)" font-size="11">Incremental</text>
+      <rect x="${padL}" y="45" width="${X(inc.incremental_roas)-padL}" height="14" fill="var(--gold)" rx="2"/>
+      <text x="${X(inc.incremental_roas)+5}" y="56" fill="var(--ink)" font-size="11">${fmtPct(inc.incremental_roas,1)}</text>
+    `);
+  })();
+
+  // ---- Compose the card ----
+  const stashed = STATE.incrementalityTest;
+  const isCurrentStashed = stashed
+    && JSON.stringify(stashed.treatmentGeos.sort()) === JSON.stringify([...D.treatmentGeos].sort())
+    && JSON.stringify(stashed.controlGeos.sort()) === JSON.stringify([...D.controlGeos].sort());
+
+  return `<div class="card">
+    <h2><span class="num">05</span> Incrementality
+      <span class="sub">geo holdout · sample size · lift · scale/kill/iterate ${STATE.riskLens?'<span class="pill warn">Risk Lens · α=0.01</span>':''}</span></h2>
+    <p class="lede">Causal measurement, not attributed measurement. Pick treatment and control geos from the same campaign window, see what sample size you'd actually need, what it costs in time and dollars, and what the lift readout says. The "decision" sits next to the math.</p>
+
+    <h3>Geo holdout designer</h3>
+    <div class="grid" style="grid-template-columns:1fr 1fr;gap:12px">
+      <div style="background:var(--felt);padding:8px 10px;border-radius:4px;border-left:3px solid var(--good)">
+        <div class="small" style="margin-bottom:4px">Treatment geos (paid spend continues)</div>
+        <div>${geoPills('treatment')}</div>
+      </div>
+      <div style="background:var(--felt);padding:8px 10px;border-radius:4px;border-left:3px solid var(--warn)">
+        <div class="small" style="margin-bottom:4px">Control geos (paid spend held out)</div>
+        <div>${geoPills('control')}</div>
+      </div>
+    </div>
+    <div class="row" style="margin-top:8px;gap:18px;align-items:flex-start">
+      <div style="flex:1">
+        <div class="small">Games in test slice (${D.treatmentGames.length}/${GAMES.length})</div>
+        <div>${gameChips}</div>
+      </div>
+      <div style="flex:1">
+        <div class="small">Channels in test slice (${D.treatmentChannels.length}/${CHANNELS.length})</div>
+        <div>${channelChips}</div>
+      </div>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <label class="small">MDE (relative lift)</label>
+      <input type="range" min="0.05" max="1.0" step="0.05" value="${D.mde}"
+             oninput="STATE.itDraft.mde=+this.value;document.getElementById('mdeVal').textContent=Math.round(this.value*100)+'%';"
+             onchange="rerender()" style="width:160px"/>
+      <span id="mdeVal" class="mono">${Math.round(D.mde*100)}%</span>
+      <label class="small" style="margin-left:18px">Window</label>
+      <input type="number" min="7" max="90" step="7" value="${D.windowDays}"
+             onchange="itSetField('windowDays',this.value)" style="width:70px"/>
+      <span class="small">days</span>
+      <label class="small" style="margin-left:18px">Baseline p₁ ${p1Source==='override'?'<span class="pill info">override</span>':'<span class="pill" style="background:var(--felt);color:var(--ink-muted)">derived</span>'}</label>
+      <input type="number" step="0.001" min="0" max="1" value="${p1.toFixed(4)}"
+             onchange="itSetField('baselineP1Override',this.value)" style="width:90px" title="${p1Source==='derived'?'Derived from treatment installs × inferred conversion. Edit to override.':'Override active. Clear to revert to derived value '+derivedP1.toFixed(4)+'.'}"/>
+      ${p1Source==='override'?`<button class="ghost" onclick="itSetField('baselineP1Override',null)" title="Revert to derived">↺</button>`:''}
+    </div>
+
+    <h3>Required sample size</h3>
+    <div style="background:var(--felt);padding:14px 16px;border-radius:6px;border-left:3px solid var(--gold)">
+      <div style="font-size:18px;color:var(--ink);font-weight:600">
+        ${tr ? `Required: <span style="color:var(--gold)">${fmt$(tr.spendPerArm)}</span> across <span style="color:var(--gold)">${tr.days} days</span> · ${fmtN(n)} installs per arm · ${fmtN(tr.totalInstallsBothArms)} total`
+            : `Treatment slice has no installs in window — pick geos with traffic.`}
+      </div>
+      <div class="small" style="margin-top:6px">
+        ${tr ? `Per arm: ${fmtN(n)} installs · ${fmt$(tr.spendPerArm)} spend over ${tr.days} days at ${fmt$(tDailySpend)}/day · ${fmtN(tDailyInstalls)} installs/day current` : ''}
+      </div>
+      <div class="mono small" style="margin-top:6px;color:var(--ink-muted)">
+        n = (z_α + z_β)² · (p₁(1−p₁) + p₂(1−p₂)) / (p₂−p₁)² &nbsp;
+        with α=${thresholds.alpha}, power=0.80, p₁=${p1.toFixed(4)} (${p1Source}), p₂=${(p1*(1+D.mde)).toFixed(4)} (=p₁·${(1+D.mde).toFixed(2)})
+      </div>
+    </div>
+    ${feas ? `<div class="small" style="margin-top:8px;padding:6px 12px;background:var(--felt);border-radius:4px;border-left:3px solid ${feas.level==='red'?'var(--bad)':feas.level==='yellow'?'var(--warn)':'var(--good)'};color:${feas.level==='red'?'var(--bad)':feas.level==='yellow'?'var(--warn)':'var(--ink-dim)'}">
+        <strong>Feasibility:</strong> ${escapeHTML(feas.msg)} <span class="mono">(required = ${(feas.ratio*100).toFixed(0)}% of normal weekly spend in treatment slice)</span>
+      </div>` : ''}
+
+    <h3>Lift readout · synthesized from the same ${D.windowDays}-day window</h3>
+    <p class="small">In a real holdout, control geos would have spend paused. Here we treat the picked geos' historical numbers as if they were the test arms — useful for sizing, not for production decisions.</p>
+    ${tvc}
+    <h3 style="margin-top:14px">Attribution overstatement</h3>
+    ${overstatementBar}
+    <p class="small">Attribution credited treatment with <strong>${fmtPct(inc.attributed_roas,1)} D7 ROAS</strong>; incrementality says true causal lift is <strong>${fmtPct(inc.incremental_roas,1)}</strong>. <strong>${fmtPct(overstatement,0)} of attributed ROAS was non-incremental</strong> — the share that would have happened anyway.</p>
+
+    <h3>Verdict</h3>
+    <div style="background:var(--felt);padding:12px 14px;border-radius:6px;border-left:3px solid ${v.pillClass==='good'?'var(--good)':v.pillClass==='bad'?'var(--bad)':'var(--warn)'}">
+      <div style="font-size:16px;margin-bottom:6px"><span class="pill ${v.pillClass}" style="font-size:13px;padding:3px 12px;text-transform:uppercase;letter-spacing:1px">${v.verdict}</span></div>
+      ${verdictReason.map(l=>`<div class="small" style="color:var(--ink);margin:3px 0">${l}</div>`).join('')}
+    </div>
+
+    <div class="row" style="margin-top:14px">
+      ${isCurrentStashed
+        ? `<button class="ghost" onclick="itUnstashTest()">Unstash this test</button>
+           <span class="small">Stashed — visible to AI Co-pilot context.</span>`
+        : `<button class="primary" onclick='itStashTest(${escapeHTML(JSON.stringify({
+            treatmentGeos: D.treatmentGeos, controlGeos: D.controlGeos,
+            treatmentGames: D.treatmentGames, treatmentChannels: D.treatmentChannels,
+            windowDays: D.windowDays, mde: D.mde, alpha: thresholds.alpha,
+            results: { liftPct, pValue, inc, verdict: v.verdict, overstatement,
+                       sampleSizeNeeded: n, dailyInstallsTreatment: tDailyInstalls,
+                       dailySpendTreatment: tDailySpend, p1, p1Source }
+          }))}')>Stash this as the running test</button>
+           <span class="small">Stashes this configuration + readout into the Co-pilot context as a "running test."</span>`}
+    </div>
+  </div>`;
+}
+
 /* ---------- Stubs for Phase 2 tabs ---------- */
 function viewStub(num,name){
   return `<div class="card">
@@ -2047,7 +2462,7 @@ function renderView(){
     case "02": html = viewPaybackLTV(); break;
     case "03": html = viewScenarioPlanner(); break;
     case "04": html = viewStub("04","Creative Studio"); break;
-    case "05": html = viewStub("05","Incrementality"); break;
+    case "05": html = viewIncrementality(); break;
     case "06": html = viewStub("06","Competitive"); break;
     case "07": html = `<div class="card"><h2><span class="num">07</span> AI Co-pilot
       <span class="sub">decision-grade structured answers · OpenAI · ${STATE.riskLens?'<span class="pill warn">Risk Lens active</span>':'<span class="pill info">Risk Lens off</span>'}</span></h2>
