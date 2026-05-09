@@ -4,32 +4,73 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>UA Decision Studio · MobilityWare</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600&family=Geist:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 <style>
 /* =========================================================================
-   Design tokens — match Tool #1 spec (felt green / gold / suit accents).
-   When mobilityware_ua_toolkit.html is co-located, reconcile any drift in
-   --felt-* and --gold-* with toolkit.html's :root for visual continuity.
-   Numerical typography uses tabular-nums everywhere.
+   Design tokens — Phase 4 redesign borrowing Tool #1's visual language.
+   Felt-green palette retired in favor of dark slate + 6 accent tones. Old
+   token names (--felt-*, --gold) kept as aliases pointing to new values so
+   Modules 2-8 inherit the new look without code changes.
+   Three-font system loaded from Google Fonts CDN: Fraunces (display),
+   Geist (body), JetBrains Mono (numeric/labels).
    ========================================================================= */
 :root {
-  --felt-deep:#0e2419; --felt:#1a3a2a; --felt-light:#234a37; --felt-card:#1f4030;
-  --gold:#d4af37; --gold-soft:#b8962e; --gold-dim:#7d6a26;
-  --ink:#f5efd9; --ink-dim:#b8b09a; --ink-muted:#8a836f;
-  --suit-red:#c8423a; --suit-black:#0a0a0a;
-  --good:#5fb371; --warn:#d6a23a; --bad:#c8423a;
-  --rule:#2d5340; --shadow:0 8px 24px rgba(0,0,0,.35);
+  /* surfaces */
+  --bg:#0F0F11; --raised:#17171B; --card:#1B1B21; --inset:#131318;
+  --border:#2A2A32; --border-strong:#3A3A44;
+  /* text */
+  --text:#ECEAE3; --text-2:#C8C5BC; --text-mu:#8E8C84; --text-faint:#5E5C56;
+  /* accents */
+  --amber:#C7943A; --amber-soft:#A47A30;
+  --crimson:#B83A3A; --sage:#6A8C5A; --slate:#5A7A95; --plum:#8A6A9C; --terra:#B07A5A;
+  --neg:#8C4040;
+  /* fonts */
+  --f-display:'Fraunces',Georgia,serif;
+  --f-body:'Geist',ui-sans-serif,system-ui,sans-serif;
+  --f-mono:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace;
+  /* radii / shadows */
+  --r:6px; --r-lg:10px;
+  --shadow:0 8px 24px rgba(0,0,0,.45);
+
+  /* Legacy aliases — Modules 2-8 reference these. They now point at new
+     values so the redesign propagates automatically. */
+  --felt-deep:var(--bg);
+  --felt:var(--raised);
+  --felt-light:var(--inset);
+  --felt-card:var(--card);
+  --gold:var(--amber);
+  --gold-soft:var(--amber-soft);
+  --gold-dim:#5E4720;
+  --ink:var(--text);
+  --ink-dim:var(--text-2);
+  --ink-muted:var(--text-mu);
+  --suit-red:var(--crimson);
+  --suit-black:#000;
+  --good:var(--sage);
+  --warn:var(--amber);
+  --bad:var(--neg);
+  --rule:var(--border);
 }
-*{box-sizing:border-box}
-html,body{margin:0;padding:0;background:var(--felt-deep);color:var(--ink);
-  font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--text);
+  font-family:var(--f-body);font-size:14px;line-height:1.45;
+  -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;
   font-variant-numeric:tabular-nums}
-.num,td,th,.metric,.v,input,select,.kpi .value{font-variant-numeric:tabular-nums}
-a{color:var(--gold)}
-.topbar{display:flex;align-items:center;gap:12px;padding:10px 16px;background:var(--felt);
-  border-bottom:1px solid var(--rule);position:sticky;top:0;z-index:10;flex-wrap:wrap}
-.brand{font-weight:700;color:var(--gold);letter-spacing:.5px;font-size:15px}
-.brand .suit{color:var(--suit-red);margin-right:6px}
-.brand .sub{color:var(--ink-dim);font-weight:400;margin-left:8px;font-size:12px}
+.num,td,th,.metric,.v,input,select,.kpi .value,.mono{font-variant-numeric:tabular-nums}
+.mono{font-family:var(--f-mono)}
+a{color:var(--text-2)}
+::selection{background:rgba(199,148,58,0.35)}
+.topbar{display:flex;align-items:center;gap:14px;padding:12px 22px;background:var(--raised);
+  border-bottom:1px solid var(--border);position:sticky;top:0;z-index:10;flex-wrap:wrap}
+.brand{display:flex;flex-direction:column;line-height:1.1}
+.brand-line{display:flex;align-items:baseline;gap:8px;font-family:var(--f-display);
+  font-size:20px;font-weight:500;letter-spacing:-0.01em;color:var(--text)}
+.brand-glyph{color:var(--amber);font-size:18px}
+.brand-sub{font-family:var(--f-mono);font-size:10.5px;color:var(--text-faint);
+  letter-spacing:0.04em;margin-top:3px;text-transform:uppercase}
 .filters{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 .filters label{font-size:11px;color:var(--ink-muted);text-transform:uppercase;letter-spacing:.8px;margin-right:2px}
 select,input,button,textarea{background:var(--felt-light);color:var(--ink);
@@ -38,33 +79,54 @@ button{cursor:pointer}
 button.primary{background:var(--gold);color:var(--felt-deep);border-color:var(--gold);font-weight:600}
 button.ghost{background:transparent;color:var(--ink-dim)}
 button:hover{filter:brightness(1.08)}
-.tabs{display:flex;gap:0;padding:0 16px;background:var(--felt);
-  border-bottom:1px solid var(--rule);overflow-x:auto;position:sticky;top:54px;z-index:9}
-.tab{padding:11px 14px;cursor:pointer;color:var(--ink-dim);border-bottom:2px solid transparent;
-  white-space:nowrap;font-size:13px}
-.tab .num{color:var(--gold-soft);font-weight:700;margin-right:6px;font-feature-settings:"tnum"}
-.tab.active{color:var(--ink);border-bottom-color:var(--gold)}
-.tab.active .num{color:var(--gold)}
-.tab.disabled{color:var(--ink-muted);cursor:not-allowed}
-.tab.disabled .num{color:var(--gold-dim)}
-.layout{display:grid;grid-template-columns:1fr 380px;gap:16px;padding:16px;max-width:1900px;margin:0 auto;align-items:start}
-@media (max-width:1100px){.layout{grid-template-columns:1fr}}
-.view{display:flex;flex-direction:column;gap:16px;min-width:0}
-.card{background:var(--felt-card);border:1px solid var(--rule);border-radius:6px;
-  box-shadow:var(--shadow);padding:14px 16px}
-.card h2{margin:0 0 4px 0;font-size:16px;color:var(--gold);letter-spacing:.4px;
-  display:flex;align-items:center;gap:8px}
-.card h2 .num{color:var(--gold-soft);font-weight:700}
-.card h2 .sub{color:var(--ink-dim);font-weight:400;font-size:12px;margin-left:auto}
-.card h3{margin:14px 0 6px;font-size:11px;color:var(--ink-dim);text-transform:uppercase;
-  letter-spacing:1px;font-weight:600}
-.card .lede{color:var(--ink-dim);font-size:12px;margin:0 0 10px}
-.kpi-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-bottom:10px}
-.kpi{background:var(--felt);padding:9px 12px;border-radius:4px;border:1px solid var(--rule)}
-.kpi .label{color:var(--ink-dim);font-size:10px;text-transform:uppercase;letter-spacing:1px}
-.kpi .value{color:var(--ink);font-size:22px;font-weight:600;margin-top:3px;line-height:1.1}
-.kpi .delta{font-size:11px;margin-top:2px;color:var(--ink-muted)}
-.delta.up{color:var(--good)}.delta.down{color:var(--bad)}
+.tabs{display:flex;gap:0;padding:0 22px;background:var(--bg);
+  border-bottom:1px solid var(--border);overflow-x:auto;position:sticky;top:62px;z-index:9}
+.tab{padding:12px 18px;cursor:pointer;color:var(--text-mu);border-bottom:2px solid transparent;
+  white-space:nowrap;font-size:12.5px;font-weight:500;letter-spacing:0.01em;
+  display:inline-flex;gap:10px;align-items:baseline}
+.tab .num{font-family:var(--f-mono);font-size:10.5px;color:var(--text-faint);letter-spacing:0.04em;font-weight:400}
+.tab:hover{color:var(--text-2)}
+.tab.active{color:var(--text);border-bottom-color:var(--amber)}
+.tab.active .num{color:var(--amber)}
+.tab.disabled{color:var(--text-faint);cursor:not-allowed}
+.tab.disabled .num{color:var(--text-faint)}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:24px;
+  padding:28px 22px 80px;max-width:1700px;margin:0 auto;align-items:start}
+@media (max-width:1100px){.layout{grid-template-columns:minmax(0,1fr)}}
+.view{display:flex;flex-direction:column;gap:18px;min-width:0}
+.card{background:var(--card);border:1px solid var(--border);border-radius:var(--r-lg);
+  padding:20px 22px}
+.card h2{margin:0 0 6px 0;font-family:var(--f-display);font-size:22px;font-weight:500;
+  color:var(--text);letter-spacing:-0.012em;line-height:1.15;
+  display:flex;align-items:baseline;gap:10px}
+.card h2 .num{font-family:var(--f-mono);font-size:11px;color:var(--text-faint);font-weight:400;letter-spacing:0.04em}
+.card h2 .sub{font-family:var(--f-mono);color:var(--text-mu);font-weight:400;font-size:11.5px;margin-left:auto}
+.card h3{margin:18px 0 10px;font-family:var(--f-mono);font-size:10.5px;color:var(--text-faint);
+  text-transform:uppercase;letter-spacing:0.07em;font-weight:500}
+.card .lede{color:var(--text-2);font-size:13.5px;margin:0 0 14px;line-height:1.55;max-width:780px}
+
+/* Tab header pattern: eyebrow + title + framing */
+.tab-header{margin-bottom:18px}
+.tab-eyebrow{font-family:var(--f-mono);font-size:10.5px;color:var(--crimson);
+  text-transform:uppercase;letter-spacing:0.08em;margin-bottom:8px}
+.tab-title{font-family:var(--f-display);font-size:30px;font-weight:500;
+  letter-spacing:-0.015em;line-height:1.1;margin:0 0 10px;color:var(--text)}
+.tab-framing{font-size:14px;color:var(--text-2);max-width:780px;line-height:1.55}
+
+/* KPI cards (Tool #1 pattern: label / value / delta) */
+.kpi-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:18px}
+.kpi-row.cols-4{grid-template-columns:repeat(4,1fr)}
+.kpi-row.cols-6{grid-template-columns:repeat(6,1fr)}
+@media (max-width:1100px){.kpi-row.cols-4,.kpi-row.cols-6{grid-template-columns:repeat(3,1fr)}}
+@media (max-width:600px) {.kpi-row.cols-4,.kpi-row.cols-6{grid-template-columns:repeat(2,1fr)}}
+.kpi{background:var(--card);padding:14px 16px;border-radius:var(--r);border:1px solid var(--border)}
+.kpi .label{font-family:var(--f-mono);color:var(--text-faint);font-size:10px;
+  text-transform:uppercase;letter-spacing:0.07em;margin-bottom:8px}
+.kpi .value{font-family:var(--f-display);color:var(--text);font-size:24px;font-weight:500;
+  letter-spacing:-0.01em;line-height:1.05}
+.kpi .delta{font-family:var(--f-mono);font-size:11px;margin-top:7px;
+  color:var(--text-mu);display:flex;align-items:center;gap:5px}
+.delta.up{color:var(--sage)}.delta.down{color:var(--neg)}
 table{width:100%;border-collapse:collapse;font-size:13px}
 th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--rule)}
 th{color:var(--ink-dim);font-weight:600;text-transform:uppercase;font-size:10.5px;letter-spacing:.8px}
@@ -150,6 +212,50 @@ hr.rule{border:none;border-top:1px solid var(--rule);margin:14px 0}
 .rules-table td{padding:4px 6px}
 .compare-table td, .compare-table th{padding:6px 10px}
 .compare-table .small{margin-left:6px}
+
+/* Module 1 redesign — Phase 4 */
+.m1-constraints{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px;
+  background:var(--inset);border:1px solid var(--border);border-radius:var(--r);padding:14px 18px;margin-bottom:18px}
+.m1-constraints .field{display:flex;flex-direction:column;gap:5px}
+.m1-constraints .field-label{font-family:var(--f-mono);font-size:10px;color:var(--text-faint);
+  text-transform:uppercase;letter-spacing:0.06em}
+.m1-constraints .field-value{font-family:var(--f-mono);font-size:13px;color:var(--text)}
+.m1-constraints input[type=number]{background:var(--card);border:1px solid var(--border-strong);
+  border-radius:var(--r);padding:5px 8px;color:var(--text);font-family:var(--f-mono);font-size:12px;width:100%}
+.m1-constraints input[type=number]:focus{outline:none;border-color:var(--amber)}
+.m1-constraints input[type=range]{accent-color:var(--amber)}
+.m1-section-title{font-family:var(--f-display);font-size:18px;font-weight:500;
+  color:var(--text);letter-spacing:-0.005em;margin:0 0 10px}
+.m1-curve-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+@media (max-width:1280px){.m1-curve-grid{grid-template-columns:repeat(2,1fr)}}
+@media (max-width:600px) {.m1-curve-grid{grid-template-columns:1fr}}
+.m1-curve-card{background:var(--inset);border:1px solid var(--border);border-radius:var(--r);padding:14px;display:flex;flex-direction:column;gap:8px}
+.m1-curve-name{font-family:var(--f-display);font-size:14px;font-weight:500;color:var(--text);letter-spacing:-0.005em}
+.m1-curve-name .chan{color:var(--text-mu);font-weight:400}
+.m1-curve-meta{font-family:var(--f-mono);font-size:10px;color:var(--text-faint);
+  text-transform:uppercase;letter-spacing:0.05em;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.m1-curve-meta .v{color:var(--text-2)}
+.m1-curve-canvas-wrap{position:relative;height:160px;width:100%}
+.m1-alloc-grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+@media (max-width:980px){.m1-alloc-grid{grid-template-columns:1fr}}
+.m1-alloc-card{background:var(--inset);border:1px solid var(--border);border-radius:var(--r);padding:16px 18px}
+.m1-alloc-card h4{font-family:var(--f-mono);font-size:10.5px;font-weight:500;color:var(--text-faint);
+  text-transform:uppercase;letter-spacing:0.07em;margin:0 0 12px}
+.m1-alloc-canvas-wrap{position:relative;height:280px;width:100%}
+.m1-movers-card{background:var(--inset);border:1px solid var(--border);border-radius:var(--r);padding:14px 18px;margin-top:18px}
+.m1-movers-card h4{font-family:var(--f-mono);font-size:10.5px;font-weight:500;color:var(--text-faint);
+  text-transform:uppercase;letter-spacing:0.07em;margin:0 0 10px}
+.m1-movers-card table{font-family:var(--f-body)}
+.m1-movers-card td,.m1-movers-card th{padding:8px 10px;border-bottom:1px solid var(--border)}
+.m1-movers-card th{font-family:var(--f-mono);font-size:10px;color:var(--text-faint);
+  font-weight:500;text-transform:uppercase;letter-spacing:0.06em}
+.m1-movers-card .mono{font-family:var(--f-mono);font-size:12px}
+.legend-tools{display:flex;gap:14px;font-family:var(--f-mono);font-size:10.5px;color:var(--text-mu);
+  margin-bottom:8px;flex-wrap:wrap;align-items:center}
+.legend-tools .swatch-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--amber);margin-right:6px;vertical-align:middle}
+.legend-tools .swatch-diamond{display:inline-block;width:7px;height:7px;background:var(--sage);transform:rotate(45deg);margin-right:6px;vertical-align:middle}
+.legend-tools .swatch-line{display:inline-block;width:14px;height:2px;background:var(--amber);margin-right:6px;vertical-align:middle}
+.legend-tools .swatch-dash{display:inline-block;width:14px;border-top:1.5px dashed var(--neg);margin-right:6px;vertical-align:middle}
 /* Chip dropdown — replaces native <select multiple> so OS-locale doesn't
    leak placeholder text (e.g., "选择了4项" on macOS Chinese Safari). */
 .chip-dropdown{position:relative;display:inline-block}
@@ -202,7 +308,10 @@ hr.rule{border:none;border-top:1px solid var(--rule);margin:14px 0}
 <body>
 
 <div class="topbar">
-  <div class="brand"><span class="suit">♠</span>UA Decision Studio<span class="sub">MobilityWare · Growth · Decision Layer</span></div>
+  <div class="brand">
+    <div class="brand-line"><span class="brand-glyph">♠</span>UA Decision Studio</div>
+    <div class="brand-sub">MobilityWare · Growth · Decision Layer</div>
+  </div>
   <div class="filters" id="filters"></div>
   <div style="flex:1"></div>
   <div id="dataSourceSlot"></div>
@@ -1457,8 +1566,6 @@ function exportView(){
 function viewBudgetAllocator(){
   const rows = applyFilters(STATE.data);
   const fits = fitSaturationCurves(rows);
-
-  // Current allocation = mean daily spend per (game,channel) over trailing 7 days
   const dates = [...new Set(rows.map(r=>r.date))].sort();
   const last7 = dates.slice(-7);
   const recent = rows.filter(r => last7.includes(r.date));
@@ -1466,7 +1573,6 @@ function viewBudgetAllocator(){
   const currentByCell = {}; let totalDaily = 0;
   for(const [k,g] of recentByGC){ currentByCell[k] = g.spend / Math.max(1,last7.length); totalDaily += currentByCell[k]; }
 
-  // Constraint controls (default: 200K daily-equivalent budget, sane bounds)
   if(!STATE.alloc) STATE.alloc = {
     budget: Math.round(totalDaily/1000)*1000,
     minPerGame: Math.round(totalDaily*0.10/1000)*1000,
@@ -1479,9 +1585,8 @@ function viewBudgetAllocator(){
     minPerGame: A.minPerGame, maxPerChannel: A.maxPerChannel, maxPaybackDays: A.maxPaybackDays
   });
 
-  // Aggregate to game and channel for comparison bars
-  const cur = {byGame:{}, byChannel:{}, total:sum(Object.values(currentByCell))};
-  const rec = {byGame:{}, byChannel:{}, total:sum(Object.values(recommended))};
+  const cur = {byGame:{}, byChannel:{}};
+  const rec = {byGame:{}, byChannel:{}};
   for(const k of Object.keys(fits)){
     const [g,c] = k.split("||");
     cur.byGame[g]    = (cur.byGame[g]||0)+(currentByCell[k]||0);
@@ -1490,142 +1595,238 @@ function viewBudgetAllocator(){
     rec.byChannel[c] = (rec.byChannel[c]||0)+(recommended[k]||0);
   }
 
-  // Per-cell delta table. Saturation curve is on REVENUE: R(s) = a·(1−exp(−b·s)).
-  // ROAS is derived = R(s)/s. Expected D7 revenue at recommended spend = R(rec_s).
   const cells = Object.keys(fits).map(k => {
     const [game,channel] = k.split("||");
     const f = fits[k];
     const cur_s = currentByCell[k]||0;
     const rec_s = recommended[k]||0;
-    const delta = rec_s - cur_s;
     const cur_rev = f.a*(1-Math.exp(-f.b*cur_s));
     const rec_rev = f.a*(1-Math.exp(-f.b*rec_s));
     const cur_roas = cur_s>0 ? cur_rev/cur_s : f.a*f.b;
     const rec_roas = rec_s>0 ? rec_rev/rec_s : f.a*f.b;
-    return {key:k, game, channel, fit:f, cur_s, rec_s, delta, cur_roas, rec_roas, cur_rev, rec_rev};
+    return {key:k, game, channel, fit:f, cur_s, rec_s, delta:rec_s-cur_s, cur_roas, rec_roas, cur_rev, rec_rev};
   }).sort((a,b)=> Math.abs(b.delta) - Math.abs(a.delta));
 
   const totalCurRev = sum(cells.map(c=>c.cur_rev));
   const totalRecRev = sum(cells.map(c=>c.rec_rev));
   const liftPct = totalCurRev>0 ? (totalRecRev/totalCurRev - 1) : 0;
-
   const riskLens = STATE.riskLens;
 
-  // Saturation chart for top 4 cells by recommended spend
+  // Top 4 cells by recommended spend → 4 saturation Chart.js cards
   const top4 = [...cells].sort((a,b)=>b.rec_s-a.rec_s).slice(0,4);
-  // CSS Grid (not flex-wrap) so 4 charts share row width instead of each
-  // child SVG (width:100%) taking a full row. minmax(280px,1fr) lets the
-  // grid auto-fit on narrower viewports.
-  const satChartHTML = `
-    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:6px">
-      ${top4.map(c => satCurveSVG(c, 280, 150)).join('')}
-    </div>
-    <div class="legend">
-      <span><span class="sw" style="background:var(--gold)"></span>saturation curve</span>
-      <span><span class="sw" style="background:var(--gold-soft);border-radius:50%"></span>current spend</span>
-      <span><span class="sw" style="background:var(--good);transform:rotate(45deg)"></span>recommended</span>
-      <span><span class="sw" style="background:var(--bad)"></span>~95% saturation</span>
-    </div>`;
 
-  // Game-level comparison bars
-  const gameBars = GAMES.map(g => {
-    const c = cur.byGame[g]||0, r = rec.byGame[g]||0;
-    const max = Math.max(c,r,1);
-    return `<div class="bar-comp">
-      <div class="lab">${g}</div>
-      <div class="b"><div class="f"     style="width:${100*c/max}%"></div><span class="v">${fmt$k(c)}</span></div>
-      <div class="b"><div class="f rec" style="width:${100*r/max}%"></div><span class="v">${fmt$k(r)} ${r>=c?'<span class="diff-up">▲</span>':'<span class="diff-down">▼</span>'}</span></div>
+  // Reset chart init queue for this view
+  STATE._chartInits = [];
+
+  // -------- Saturation curve charts --------
+  const satCardsHtml = top4.map((c, i) => {
+    const id = `sat-chart-${i}`;
+    const sMax = Math.max(c.cur_s * 1.6, c.rec_s * 1.4, 3 / c.fit.b);
+    // Pre-compute curve points: 60 evenly spaced spend values from 0 → sMax,
+    // ROAS = R(s)/s = a·(1-exp(-b·s))/s with the s→0 limit as a·b.
+    const pts = [];
+    for(let k=0; k<=60; k++){
+      const s = (k/60) * sMax;
+      const rev = c.fit.a * (1 - Math.exp(-c.fit.b * s));
+      const roas = s > 0 ? rev/s : c.fit.a*c.fit.b;
+      pts.push({x: s, y: roas * 100});
+    }
+    const sSat = 3 / c.fit.b; // 95% saturation
+    STATE._chartInits.push(() => {
+      const canvas = document.getElementById(id);
+      if(!canvas || typeof Chart === 'undefined') return null;
+      return new Chart(canvas, {
+        type: 'line',
+        data: {
+          datasets: [
+            { label: 'ROAS curve', data: pts, borderColor: '#C7943A', borderWidth: 2,
+              pointRadius: 0, fill: false, tension: 0.25, order: 2 },
+            { label: 'Current', data: [{x: c.cur_s, y: c.cur_roas*100}],
+              backgroundColor: '#A47A30', borderColor: '#A47A30', pointRadius: 5,
+              showLine: false, order: 1 },
+            { label: 'Recommended', data: [{x: c.rec_s, y: c.rec_roas*100}],
+              backgroundColor: '#6A8C5A', borderColor: '#6A8C5A', pointRadius: 7,
+              pointStyle: 'rectRot', showLine: false, order: 0 },
+            // 95% saturation vertical line (drawn as a 2-point dataset)
+            ...(sSat <= sMax ? [{ label: '95% sat', data: [{x: sSat, y: 0}, {x: sSat, y: c.fit.a*c.fit.b*100}],
+              borderColor: '#B83A3A', borderWidth: 1, borderDash: [4,3], pointRadius: 0, fill: false, order: 3 }] : [])
+          ]
+        },
+        options: {
+          responsive: true, maintainAspectRatio: false,
+          scales: {
+            x: { type: 'linear', min: 0, max: sMax,
+                 grid: { color: 'rgba(42,42,50,0.5)' },
+                 ticks: { callback: v => fmt$k(v), maxTicksLimit: 4, color: '#5E5C56' } },
+            y: { type: 'linear', min: 0,
+                 grid: { color: 'rgba(42,42,50,0.5)' },
+                 ticks: { callback: v => v.toFixed(0)+'%', maxTicksLimit: 4, color: '#5E5C56' } }
+          },
+          plugins: {
+            legend: { display: false },
+            tooltip: { callbacks: { label: ctx => `${ctx.dataset.label}: ${fmt$(ctx.parsed.x)} → ${ctx.parsed.y.toFixed(1)}%` } }
+          },
+          interaction: { mode: 'nearest', intersect: false }
+        }
+      });
+    });
+    return `<div class="m1-curve-card">
+      <div class="m1-curve-name">${escapeHTML(c.game)} <span class="chan">· ${escapeHTML(c.channel)}</span></div>
+      <div class="m1-curve-meta"><span>a=$${fmtN(c.fit.a)}</span><span>b=${c.fit.b.toExponential(1)}</span><span class="v">${c.fit.fallback?'prior':'fitted'}</span></div>
+      <div class="m1-curve-canvas-wrap"><canvas id="${id}"></canvas></div>
     </div>`;
   }).join('');
-  const channelBars = CHANNELS.map(c => {
-    const cv = cur.byChannel[c]||0, rv = rec.byChannel[c]||0;
-    const max = Math.max(cv,rv,1);
-    return `<div class="bar-comp">
-      <div class="lab">${c}</div>
-      <div class="b"><div class="f"     style="width:${100*cv/max}%"></div><span class="v">${fmt$k(cv)}</span></div>
-      <div class="b"><div class="f rec" style="width:${100*rv/max}%"></div><span class="v">${fmt$k(rv)} ${rv>=cv?'<span class="diff-up">▲</span>':'<span class="diff-down">▼</span>'}</span></div>
-    </div>`;
-  }).join('');
 
-  // Top 12 movers — expandable rows with WHY
+  // -------- Allocation bar charts (game + channel) --------
+  const gameAllocId = 'm1-alloc-game';
+  const chAllocId = 'm1-alloc-channel';
+  STATE._chartInits.push(() => {
+    const canvas = document.getElementById(gameAllocId);
+    if(!canvas || typeof Chart === 'undefined') return null;
+    return new Chart(canvas, {
+      type: 'bar',
+      data: {
+        labels: GAMES,
+        datasets: [
+          { label: 'Current',     data: GAMES.map(g => cur.byGame[g] || 0), backgroundColor: '#3A3A44', borderColor: '#3A3A44', borderWidth: 0 },
+          { label: 'Recommended', data: GAMES.map(g => rec.byGame[g] || 0), backgroundColor: '#C7943A', borderColor: '#C7943A', borderWidth: 0 }
+        ]
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false, indexAxis: 'y',
+        scales: {
+          x: { grid: { color: 'rgba(42,42,50,0.5)' }, ticks: { callback: v => fmt$k(v), color: '#5E5C56' } },
+          y: { grid: { display: false }, ticks: { color: '#C8C5BC', font: { family: "'Geist', sans-serif", size: 11.5 } } }
+        },
+        plugins: {
+          legend: { display: true, position: 'bottom', align: 'start' },
+          tooltip: { callbacks: { label: ctx => `${ctx.dataset.label}: ${fmt$(ctx.parsed.x)}` } }
+        }
+      }
+    });
+  });
+  STATE._chartInits.push(() => {
+    const canvas = document.getElementById(chAllocId);
+    if(!canvas || typeof Chart === 'undefined') return null;
+    return new Chart(canvas, {
+      type: 'bar',
+      data: {
+        labels: CHANNELS,
+        datasets: [
+          { label: 'Current',     data: CHANNELS.map(c => cur.byChannel[c] || 0), backgroundColor: '#3A3A44', borderColor: '#3A3A44', borderWidth: 0 },
+          { label: 'Recommended', data: CHANNELS.map(c => rec.byChannel[c] || 0), backgroundColor: '#C7943A', borderColor: '#C7943A', borderWidth: 0 }
+        ]
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false, indexAxis: 'y',
+        scales: {
+          x: { grid: { color: 'rgba(42,42,50,0.5)' }, ticks: { callback: v => fmt$k(v), color: '#5E5C56' } },
+          y: { grid: { display: false }, ticks: { color: '#C8C5BC', font: { family: "'Geist', sans-serif", size: 11.5 } } }
+        },
+        plugins: {
+          legend: { display: true, position: 'bottom', align: 'start' },
+          tooltip: { callbacks: { label: ctx => `${ctx.dataset.label}: ${fmt$(ctx.parsed.x)}` } }
+        }
+      }
+    });
+  });
+
+  // -------- Movers table (kept; re-skinned via .m1-movers-card class) --------
   const movers = cells.filter(c => c.cur_s>0 || c.rec_s>0).slice(0,12);
   const moverRows = movers.map((c,i) => {
     const dir = c.delta>=0 ? 'up' : 'down';
     const expectedRoasShown = riskLens ? (c.rec_roas / Math.max(0.01, CHANNEL_PRIORS[c.channel].vol)).toFixed(2)+ ' (risk-adj)' : fmtPct(c.rec_roas,1);
     return `<tr class="expandable" onclick="toggleWhy(this)">
         <td>${c.game} <span class="small">·</span> ${c.channel}${c.fit.fallback?' <span class="pill info" title="Sparse data — using channel/game priors">prior</span>':''}</td>
-        <td class="r">${fmt$k(c.cur_s)}</td>
-        <td class="r">${fmt$k(c.rec_s)}</td>
-        <td class="r diff-${dir}">${fmtSigned(c.delta, fmt$k)}</td>
-        <td class="r">${fmtPct(c.cur_roas,1)} → ${fmtPct(c.rec_roas,1)}</td>
-        <td class="r">${expectedRoasShown}</td>
+        <td class="r mono">${fmt$k(c.cur_s)}</td>
+        <td class="r mono">${fmt$k(c.rec_s)}</td>
+        <td class="r mono diff-${dir}">${fmtSigned(c.delta, fmt$k)}</td>
+        <td class="r mono">${fmtPct(c.cur_roas,1)} → ${fmtPct(c.rec_roas,1)}</td>
+        <td class="r mono">${expectedRoasShown}</td>
       </tr>
       <tr class="why-row" style="display:none"><td colspan="6"><div class="why">
         <dl>
           <dt>Revenue saturation fit</dt><dd><span class="mono">R(s) = $${fmtN(c.fit.a)} · (1 − exp(−${c.fit.b.toExponential(2)} · s))</span> · n=${c.fit.n} daily obs ${c.fit.fallback?'· <span class="diff-down">prior fallback (sparse data)</span>':'· fitted'}</dd>
           <dt>Implied ROAS curve</dt><dd>at s→0: ${fmtPct(c.fit.a*c.fit.b,1)} · at half-saturation ($${fmtN(1/c.fit.b)}): ${fmtPct(c.fit.a*c.fit.b*0.632,1)} · 95% saturation at $${fmtN(3/c.fit.b)}</dd>
-          <dt>Marginal $ rev per $ spend</dt><dd>at current $${fmtN(c.cur_s)} = <strong>${(c.fit.a*c.fit.b*Math.exp(-c.fit.b*c.cur_s)).toFixed(3)}</strong> · at recommended $${fmtN(c.rec_s)} = <strong>${(c.fit.a*c.fit.b*Math.exp(-c.fit.b*c.rec_s)).toFixed(3)}</strong> (greedy picks highest of these across cells)</dd>
+          <dt>Marginal $ rev per $ spend</dt><dd>at current $${fmtN(c.cur_s)} = <strong>${(c.fit.a*c.fit.b*Math.exp(-c.fit.b*c.cur_s)).toFixed(3)}</strong> · at recommended $${fmtN(c.rec_s)} = <strong>${(c.fit.a*c.fit.b*Math.exp(-c.fit.b*c.rec_s)).toFixed(3)}</strong></dd>
           <dt>Expected D7 revenue</dt><dd>$${fmtN(c.cur_rev)} → $${fmtN(c.rec_rev)} (${fmtSignedPct((c.rec_rev/Math.max(1,c.cur_rev))-1)})</dd>
           <dt>Constraint binding</dt><dd>${whyConstraint(c, A, rec)}</dd>
-          <dt>Channel volatility (σ)</dt><dd>${fmtPct(CHANNEL_PRIORS[c.channel].vol,1)} · used in Module 8 Monte Carlo</dd>
+          <dt>Channel volatility (σ)</dt><dd>${fmtPct(CHANNEL_PRIORS[c.channel].vol,1)}</dd>
         </dl>
       </div></td></tr>`;
   }).join('');
 
   return `<div class="card">
-    <h2><span class="num">01</span> Budget Allocator
-      <span class="sub">Marginal ROAS · greedy constrained allocation · ${cells.length} cells</span></h2>
-    <p class="lede">Optimize a daily budget across game × channel. The optimizer allocates each $1K to the cell with the highest marginal ROAS, subject to constraints. Greedy by design — a 30-second verbal explanation beats an opaque LP solver.</p>
-
-    <div class="kpi-row">
-      <div class="kpi"><div class="label">Budget (daily)</div><div class="value">${fmt$k(A.budget)}</div></div>
-      <div class="kpi"><div class="label">Current daily rev (D7)</div><div class="value">${fmt$k(totalCurRev)}</div></div>
-      <div class="kpi"><div class="label">Recommended daily rev (D7)</div><div class="value">${fmt$k(totalRecRev)}<div class="delta ${liftPct>=0?'up':'down'}">${fmtSignedPct(liftPct)} lift</div></div></div>
-      <div class="kpi"><div class="label">Cells reallocated</div><div class="value">${cells.filter(c=>Math.abs(c.delta)>=500).length}</div></div>
+    <div class="tab-header">
+      <div class="tab-eyebrow">Module 01 · Budget Allocator</div>
+      <h1 class="tab-title">Where every next dollar should go.</h1>
+      <p class="tab-framing">Marginal revenue per dollar drives a greedy constrained allocation across ${cells.length} game × channel cells. Each $1K goes to the cell with the steepest remaining slope on its saturation curve — until budget exhausts or a constraint binds.</p>
     </div>
 
-    <h3>Constraints</h3>
-    <div class="row">
-      <label class="small">Daily budget</label>
-      <input type="range" min="${Math.max(50000, totalDaily*0.5)}" max="${totalDaily*2.5}" step="5000" value="${A.budget}"
-             oninput="STATE.alloc.budget=+this.value;document.getElementById('budgetVal').textContent=fmt$k(+this.value);"
-             onchange="rerender()">
-      <span id="budgetVal" class="mono">${fmt$k(A.budget)}</span>
-
-      <label class="small" style="margin-left:14px">Min per game</label>
-      <input type="number" value="${A.minPerGame}" step="5000"
-             onchange="STATE.alloc.minPerGame=+this.value;rerender()" style="width:100px">
-
-      <label class="small">Max per channel</label>
-      <input type="number" value="${A.maxPerChannel}" step="5000"
-             onchange="STATE.alloc.maxPerChannel=+this.value;rerender()" style="width:100px">
-
-      <label class="small">Max payback (days)</label>
-      <input type="number" value="${A.maxPaybackDays}" step="5"
-             onchange="STATE.alloc.maxPaybackDays=+this.value;rerender()" style="width:80px">
+    <div class="kpi-row cols-4">
+      <div class="kpi"><div class="label">Daily Budget</div><div class="value">${fmt$k(A.budget)}</div><div class="delta">at current allocation</div></div>
+      <div class="kpi"><div class="label">Current D7 Revenue</div><div class="value">${fmt$k(totalCurRev)}</div><div class="delta">portfolio · today's mix</div></div>
+      <div class="kpi"><div class="label">Recommended D7 Revenue</div><div class="value">${fmt$k(totalRecRev)}</div><div class="delta ${liftPct>=0?'up':'down'}">${liftPct>=0?'▲':'▼'} ${fmtSignedPct(liftPct)} lift</div></div>
+      <div class="kpi"><div class="label">Cells Reallocated</div><div class="value">${cells.filter(c=>Math.abs(c.delta)>=500).length}</div><div class="delta">of ${cells.length} total</div></div>
     </div>
 
-    <h3>Saturation curves — top 4 cells by recommended spend</h3>
-    ${satChartHTML}
+    <div class="m1-constraints">
+      <div class="field">
+        <div class="field-label">Daily budget</div>
+        <input type="range" min="${Math.max(50000, totalDaily*0.5)}" max="${totalDaily*2.5}" step="5000" value="${A.budget}"
+               oninput="STATE.alloc.budget=+this.value;document.getElementById('budgetVal').textContent=fmt$k(+this.value);"
+               onchange="rerender()">
+        <div class="field-value" id="budgetVal">${fmt$k(A.budget)}</div>
+      </div>
+      <div class="field">
+        <div class="field-label">Min per game</div>
+        <input type="number" value="${A.minPerGame}" step="5000" onchange="STATE.alloc.minPerGame=+this.value;rerender()">
+      </div>
+      <div class="field">
+        <div class="field-label">Max per channel</div>
+        <input type="number" value="${A.maxPerChannel}" step="5000" onchange="STATE.alloc.maxPerChannel=+this.value;rerender()">
+      </div>
+      <div class="field">
+        <div class="field-label">Max payback (days)</div>
+        <input type="number" value="${A.maxPaybackDays}" step="5" onchange="STATE.alloc.maxPaybackDays=+this.value;rerender()">
+      </div>
+    </div>
 
-    <h3>Game-level allocation · current ▒ vs recommended ■</h3>
-    ${gameBars}
+    <h3>Saturation Curves · Top 4 Cells by Recommended Spend</h3>
+    <div class="legend-tools">
+      <span><span class="swatch-line"></span>ROAS = R(s) / s</span>
+      <span><span class="swatch-dot"></span>current spend</span>
+      <span><span class="swatch-diamond"></span>recommended</span>
+      <span><span class="swatch-dash"></span>95% saturation</span>
+    </div>
+    <div class="m1-curve-grid">${satCardsHtml}</div>
 
-    <h3>Channel-level allocation · current ▒ vs recommended ■</h3>
-    ${channelBars}
+    <h3>Allocation · Current vs Recommended</h3>
+    <div class="m1-alloc-grid">
+      <div class="m1-alloc-card">
+        <h4>By game</h4>
+        <div class="m1-alloc-canvas-wrap"><canvas id="${gameAllocId}"></canvas></div>
+      </div>
+      <div class="m1-alloc-card">
+        <h4>By channel</h4>
+        <div class="m1-alloc-canvas-wrap"><canvas id="${chAllocId}"></canvas></div>
+      </div>
+    </div>
 
-    <h3>Top movers · click any row for the math</h3>
-    <table>
-      <thead><tr>
-        <th>Game · Channel</th>
-        <th class="r">Current</th>
-        <th class="r">Recommended</th>
-        <th class="r">Δ</th>
-        <th class="r">ROAS D7 cur → rec</th>
-        <th class="r">${riskLens?'Risk-adj ROAS':'Expected ROAS'}</th>
-      </tr></thead>
-      <tbody>${moverRows}</tbody>
-    </table>
+    <div class="m1-movers-card">
+      <h4>Top movers · click any row for the math</h4>
+      <table>
+        <thead><tr>
+          <th>Game · Channel</th>
+          <th class="r">Current</th>
+          <th class="r">Recommended</th>
+          <th class="r">Δ</th>
+          <th class="r">ROAS D7 cur → rec</th>
+          <th class="r">${riskLens?'Risk-adj ROAS':'Expected ROAS'}</th>
+        </tr></thead>
+        <tbody>${moverRows}</tbody>
+      </table>
+    </div>
   </div>`;
 }
 
@@ -4203,9 +4404,51 @@ function renderView(){
     case "08": html = viewRiskConsole(); break;
   }
   v.innerHTML = html;
+  // Charts that need Chart.js instances are deferred until after the DOM
+  // updates. Each view function that uses Chart.js pushes init callbacks
+  // onto STATE._chartInits (cleared each renderView).
+  if(STATE._chartInits && STATE._chartInits.length){
+    // Destroy any prior Chart.js instances first.
+    if(STATE._chartInstances){
+      STATE._chartInstances.forEach(c => { try { c.destroy(); } catch(_){} });
+    }
+    STATE._chartInstances = [];
+    STATE._chartInits.forEach(fn => {
+      try { const inst = fn(); if(inst) STATE._chartInstances.push(inst); }
+      catch(e){ console.error('chart init failed:', e); }
+    });
+    STATE._chartInits = [];
+  }
+}
+
+/* Chart.js global defaults — apply once per page load. Color/font/grid
+   styling pulled from the design tokens so charts are consistent with
+   the rest of the dashboard. */
+let _chartDefaultsApplied = false;
+function applyChartDefaults(){
+  if(_chartDefaultsApplied || typeof Chart === 'undefined') return;
+  _chartDefaultsApplied = true;
+  const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  Chart.defaults.font.family = "'JetBrains Mono', ui-monospace, monospace";
+  Chart.defaults.font.size = 11;
+  Chart.defaults.color = css('--text-2') || '#C8C5BC';
+  Chart.defaults.borderColor = css('--border') || '#2A2A32';
+  Chart.defaults.animation = false;
+  Chart.defaults.plugins.legend.labels.color = css('--text-mu') || '#8E8C84';
+  Chart.defaults.plugins.legend.labels.boxWidth = 14;
+  Chart.defaults.plugins.legend.labels.font = { family:"'JetBrains Mono', monospace", size:10.5 };
+  Chart.defaults.plugins.tooltip.backgroundColor = css('--inset') || '#131318';
+  Chart.defaults.plugins.tooltip.borderColor = css('--border-strong') || '#3A3A44';
+  Chart.defaults.plugins.tooltip.borderWidth = 1;
+  Chart.defaults.plugins.tooltip.titleFont = { family:"'Geist', sans-serif", size:12, weight:'500' };
+  Chart.defaults.plugins.tooltip.bodyFont = { family:"'JetBrains Mono', monospace", size:11 };
+  Chart.defaults.plugins.tooltip.padding = 10;
+  Chart.defaults.plugins.tooltip.titleColor = css('--text') || '#ECEAE3';
+  Chart.defaults.plugins.tooltip.bodyColor = css('--text-2') || '#C8C5BC';
 }
 
 function rerender(){
+  applyChartDefaults();
   renderView();
   renderCopilot();
 }
