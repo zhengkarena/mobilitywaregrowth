@@ -7,7 +7,24 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:wght@400;500;600&family=Geist:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.js"></script>
+<script>
+  // Defensive fallback: if cdnjs fails, try jsdelivr; if both fail, show banner
+  if (typeof Chart === 'undefined') {
+    document.write('<scr'+'ipt src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.js"></scr'+'ipt>');
+  }
+  window.addEventListener('load', function(){
+    if (typeof Chart === 'undefined') {
+      console.error('[UA Studio] Chart.js failed to load from both CDNs. Charts will be blank.');
+      const banner = document.createElement('div');
+      banner.style.cssText = 'background:#8C4040;color:#fff;padding:8px 16px;font-family:monospace;font-size:12px;text-align:center;position:sticky;top:0;z-index:1000';
+      banner.textContent = 'Chart.js failed to load (network/CDN issue). Charts will be blank. Check DevTools Network tab for which CDN is blocked.';
+      document.body.insertBefore(banner, document.body.firstChild);
+    } else {
+      console.log('[UA Studio] Chart.js loaded:', Chart.version);
+    }
+  });
+</script>
 <style>
 /* =========================================================================
    Design tokens — Phase 4 redesign borrowing Tool #1's visual language.
@@ -4405,14 +4422,27 @@ function renderView(){
   // updates. Each view function that uses Chart.js pushes init callbacks
   // onto STATE._chartInits (cleared each renderView).
   if(STATE._chartInits && STATE._chartInits.length){
-    // Destroy any prior Chart.js instances first.
     if(STATE._chartInstances){
       STATE._chartInstances.forEach(c => { try { c.destroy(); } catch(_){} });
     }
     STATE._chartInstances = [];
-    STATE._chartInits.forEach(fn => {
-      try { const inst = fn(); if(inst) STATE._chartInstances.push(inst); }
-      catch(e){ console.error('chart init failed:', e); }
+    if(typeof Chart === 'undefined'){
+      // Surface the failure visibly on each chart canvas's parent so the
+      // user gets a hint that the issue is loading, not data.
+      console.error('[UA Studio] Chart.js global is undefined — charts cannot render. CDN may be blocked.');
+      document.querySelectorAll('.m1-curve-canvas-wrap, .m1-alloc-canvas-wrap').forEach(el => {
+        el.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--neg);font-family:var(--f-mono);font-size:11px;text-align:center;padding:14px">Chart.js failed to load.<br>Open DevTools → Network tab to see which CDN is blocked.</div>';
+      });
+      STATE._chartInits = [];
+      return;
+    }
+    STATE._chartInits.forEach((fn, i) => {
+      try {
+        const inst = fn();
+        if(inst) STATE._chartInstances.push(inst);
+      } catch(e){
+        console.error('[UA Studio] chart init #'+i+' failed:', e);
+      }
     });
     STATE._chartInits = [];
   }
