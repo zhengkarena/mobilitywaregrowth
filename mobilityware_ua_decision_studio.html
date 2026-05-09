@@ -269,6 +269,88 @@ const PLATFORM_RISKS = {
   "TikTok regulatory":           r => r.channel === "TikTok"
 };
 
+/* ---------- Creative catalog (Module 04) ----------
+   24 creatives across 4 games, 6 concept tags. Each creative has a launch
+   day (0..89) within the 90-day window, a peak IPM, and an exponential
+   decay rate. Per-row IPM = peak · exp(−decay · age_days). The generator
+   picks a creative for each row by IPM-weighted lottery from creatives
+   that are "live" (launched, < 90 days old) on that date.
+
+   Three creatives are deliberately tuned for the demo:
+     • C-sol-04  : age 38d, IPM peak 9.2 → 6.4 (-30%) — past refresh
+                   on BOTH age (>30d) AND IPM (>20% decline). Headline alert.
+     • C-trip-02 : age 18d, IPM peak 14.0 → 9.8 (-30%) — past refresh on
+                   IPM only (young but fast-decaying). Second alert.
+     • C-spi-03  : age 25d, IPM peak 12.0 → 10.2 (-15%) — EARLY WARNING,
+                   under both thresholds; visible on the gold-line
+                   recent-creatives curve as an inflection but absent
+                   from the alerts table. The "alerts catch what's
+                   already failing — curves catch what's about to fail"
+                   demo moment.
+
+   Solitaire has TWO win-celebration creatives (C-sol-02 and C-sol-06),
+   designed so combined recent spend share exceeds 25% of Solitaire UA —
+   triggers the concept-cannibalization caption.
+*/
+const CONCEPT_TAGS = ['gameplay-clip','win-celebration','before-after','tutorial-style','ugc-testimonial','seasonal-themed'];
+
+const CREATIVE_CATALOG = [
+  // Solitaire (cannibalization on win-celebration: C-sol-05 + C-sol-06)
+  { id:'C-sol-01',  game:'Solitaire',                  concept:'gameplay-clip',     launch_day:0,  peak_ipm:11.5, decay:0.012  },
+  { id:'C-sol-02',  game:'Solitaire',                  concept:'win-celebration',   launch_day:18, peak_ipm:13.0, decay:0.008  },
+  { id:'C-sol-03',  game:'Solitaire',                  concept:'tutorial-style',    launch_day:30, peak_ipm:9.0,  decay:0.018  },
+  { id:'C-sol-04',  game:'Solitaire',                  concept:'before-after',      launch_day:51, peak_ipm:9.2,  decay:0.0096 }, // PAST REFRESH (age + IPM)
+  { id:'C-sol-05',  game:'Solitaire',                  concept:'win-celebration',   launch_day:68, peak_ipm:11.0, decay:0.010  },
+  { id:'C-sol-06',  game:'Solitaire',                  concept:'win-celebration',   launch_day:80, peak_ipm:10.5, decay:0.015  },
+  // Spider Solitaire (early-warning: C-spi-03)
+  { id:'C-spi-01',  game:'Spider Solitaire',           concept:'gameplay-clip',     launch_day:0,  peak_ipm:10.0, decay:0.014  },
+  { id:'C-spi-02',  game:'Spider Solitaire',           concept:'tutorial-style',    launch_day:25, peak_ipm:8.5,  decay:0.012  },
+  { id:'C-spi-03',  game:'Spider Solitaire',           concept:'before-after',      launch_day:64, peak_ipm:12.0, decay:0.0065 }, // EARLY WARNING (-15%, under both thresholds)
+  { id:'C-spi-04',  game:'Spider Solitaire',           concept:'win-celebration',   launch_day:35, peak_ipm:11.0, decay:0.013  },
+  { id:'C-spi-05',  game:'Spider Solitaire',           concept:'ugc-testimonial',   launch_day:73, peak_ipm:10.5, decay:0.012  },
+  { id:'C-spi-06',  game:'Spider Solitaire',           concept:'seasonal-themed',   launch_day:82, peak_ipm:11.5, decay:0.018  },
+  // TriPeaks (past-refresh on IPM-only: C-trip-02)
+  { id:'C-trip-01', game:'Solitaire TriPeaks',         concept:'win-celebration',   launch_day:0,  peak_ipm:14.0, decay:0.011  },
+  { id:'C-trip-02', game:'Solitaire TriPeaks',         concept:'gameplay-clip',     launch_day:71, peak_ipm:14.0, decay:0.0198 }, // PAST REFRESH (IPM only)
+  { id:'C-trip-03', game:'Solitaire TriPeaks',         concept:'before-after',      launch_day:25, peak_ipm:11.0, decay:0.014  },
+  { id:'C-trip-04', game:'Solitaire TriPeaks',         concept:'tutorial-style',    launch_day:35, peak_ipm:10.5, decay:0.015  },
+  { id:'C-trip-05', game:'Solitaire TriPeaks',         concept:'ugc-testimonial',   launch_day:62, peak_ipm:12.5, decay:0.008  },
+  { id:'C-trip-06', game:'Solitaire TriPeaks',         concept:'seasonal-themed',   launch_day:78, peak_ipm:13.5, decay:0.012  },
+  // Daily Challenge
+  { id:'C-dc-01',   game:'Solitaire Daily Challenge',  concept:'tutorial-style',    launch_day:0,  peak_ipm:9.5,  decay:0.016  },
+  { id:'C-dc-02',   game:'Solitaire Daily Challenge',  concept:'gameplay-clip',     launch_day:28, peak_ipm:10.5, decay:0.013  },
+  { id:'C-dc-03',   game:'Solitaire Daily Challenge',  concept:'win-celebration',   launch_day:30, peak_ipm:11.0, decay:0.015  },
+  { id:'C-dc-04',   game:'Solitaire Daily Challenge',  concept:'before-after',      launch_day:60, peak_ipm:9.0,  decay:0.005  },
+  { id:'C-dc-05',   game:'Solitaire Daily Challenge',  concept:'ugc-testimonial',   launch_day:72, peak_ipm:10.0, decay:0.010  },
+  { id:'C-dc-06',   game:'Solitaire Daily Challenge',  concept:'seasonal-themed',   launch_day:85, peak_ipm:11.5, decay:0.020  }
+];
+
+/* Live = launched and within 45 days of "today". Older creatives have data
+   in the historical rows (so the population gray line in fatigue curves
+   has texture) but are no longer sampled by the IPM-weighted lottery, so
+   they don't appear in last-7d spend and don't generate stale alerts. */
+const CREATIVE_LIFE_DAYS = 45;
+
+function liveCreativesAt(game, dayIndex){
+  return CREATIVE_CATALOG
+    .filter(c => c.game === game && c.launch_day <= dayIndex && (dayIndex - c.launch_day) <= CREATIVE_LIFE_DAYS)
+    .map(c => ({
+      ...c,
+      ageAtDay: dayIndex - c.launch_day,
+      currentIpm: c.peak_ipm * Math.exp(-c.decay * (dayIndex - c.launch_day))
+    }));
+}
+
+function sampleCreativeByIpm(creatives){
+  if(!creatives.length) return null;
+  const total = creatives.reduce((s,c)=>s+c.currentIpm, 0);
+  if(total <= 0) return creatives[Math.floor(rand()*creatives.length)];
+  const r = rand() * total;
+  let acc = 0;
+  for(const c of creatives){ acc += c.currentIpm; if(r <= acc) return c; }
+  return creatives[creatives.length-1];
+}
+
 /* ---------- Demo data generator ----------
    90 days × 4 games × 10 channels × 10 geos × 2 OS, with ASA = iOS-only.
    Two anomalies are injected so Modules 7 & 8 have real signals to surface:
@@ -290,6 +372,7 @@ function generateDemoData(days=90, endISO="2026-05-08"){
     const daysFromEnd = (days-1) - d;
     for(const game of GAMES){
       const gp = GAME_PRIORS[game];
+      const liveCreatives = liveCreativesAt(game, d);   // computed once per (game, day)
       for(const channel of CHANNELS){
         const cp = CHANNEL_PRIORS[channel];
         for(const os of OS_LIST){
@@ -300,8 +383,6 @@ function generateDemoData(days=90, endISO="2026-05-08"){
             let spend = 850 * gp.scale * cp.scale * geoMul * osMul * weekend;
             spend *= (1 + 0.25*randn());
             spend = Math.max(50, spend);
-            // Revenue from saturation curve, scaled by game/geo multipliers.
-            // ROAS = R(s)/s; this naturally declines as s grows (concave R).
             const aRev = cp.satA * gp.scale * (geoMul*0.6 + 0.4);
             const expectedRev = aRev * (1 - Math.exp(-cp.satB * spend));
             let roas7 = (expectedRev / spend) * gp.roasMul * cp.roasMul;
@@ -322,7 +403,12 @@ function generateDemoData(days=90, endISO="2026-05-08"){
             if(game==="Solitaire TriPeaks" && geo==="BR" && daysFromEnd<28){
               r30 *= (1 - 0.12 * (1 - daysFromEnd/28));
             }
-            const impressions = Math.round(installs * (180 + 60*rand()));
+            // Creative assignment from IPM-weighted catalog. Impressions follow
+            // from chosen creative's current IPM + small per-row noise.
+            const chosen = sampleCreativeByIpm(liveCreatives);
+            const ipmNoise = 1 + 0.10*randn();
+            const effIpm = clamp((chosen ? chosen.currentIpm : 5) * ipmNoise, 0.5, 25);
+            const impressions = Math.max(installs, Math.round(installs * 1000 / effIpm));
             const clicks = Math.round(impressions * (0.02 + 0.015*rand()));
             rows.push({
               date: iso, game, channel, geo, os,
@@ -334,7 +420,9 @@ function generateDemoData(days=90, endISO="2026-05-08"){
               retention_d7: +r7.toFixed(4),
               retention_d30: +r30.toFixed(4),
               impressions, clicks,
-              creative_id: "C"+(1+Math.floor(rand()*8))+"-"+game.split(' ')[0].toLowerCase(),
+              creative_id: chosen ? chosen.id : 'C-unknown',
+              concept: chosen ? chosen.concept : 'other',
+              creative_age_days: chosen ? chosen.ageAtDay : 0,
               cohort_revenue_d7:  +(installs*cpi*roas7).toFixed(2),
               cohort_revenue_d30: +(installs*cpi*roas30).toFixed(2)
             });
@@ -623,7 +711,7 @@ const TABS = [
   {id:"01", label:"Budget Allocator",   active:true},
   {id:"02", label:"Payback & LTV",      active:true},
   {id:"03", label:"Scenario Planner",   active:true},
-  {id:"04", label:"Creative Studio",    active:false},
+  {id:"04", label:"Creative Studio",    active:true},
   {id:"05", label:"Incrementality",     active:true},
   {id:"06", label:"Competitive",        active:false},
   {id:"07", label:"AI Co-pilot",        active:true},
@@ -1267,29 +1355,11 @@ function viewRiskConsole(){
     platRisk[name] = sum(rows.filter(pred).map(r=>r.spend_usd)) / Math.max(1,totalSpend);
   }
 
-  // -- 5. Creative fatigue risk: % of spend on creatives where last-7d IPM is
-  // <80% of trailing-28d peak. IPM = installs / impressions × 1000.
-  const creativeDaily = {};
-  for(const r of rows){
-    const k = r.creative_id;
-    if(!creativeDaily[k]) creativeDaily[k] = {};
-    if(!creativeDaily[k][r.date]) creativeDaily[k][r.date] = {imp:0,ins:0,spend:0};
-    creativeDaily[k][r.date].imp += r.impressions;
-    creativeDaily[k][r.date].ins += r.installs;
-    creativeDaily[k][r.date].spend += r.spend_usd;
-  }
-  const fatigueSpend = sum(Object.entries(creativeDaily).map(([k, byD]) => {
-    const ds = Object.keys(byD).sort();
-    const last7d = ds.slice(-7), prior28 = ds.slice(-35,-7);
-    const ipm = window => {
-      const tot = window.reduce((s,d)=>{const x=byD[d];return {imp:s.imp+x.imp,ins:s.ins+x.ins,spend:s.spend+x.spend}}, {imp:0,ins:0,spend:0});
-      return {ipm: tot.imp ? 1000*tot.ins/tot.imp : 0, spend: tot.spend};
-    };
-    const peak = Math.max(...prior28.map(d=>byD[d].imp?1000*byD[d].ins/byD[d].imp:0), 0.001);
-    const last = ipm(last7d);
-    return last.ipm < 0.8*peak ? last.spend : 0;
-  }));
-  const fatiguePct = fatigueSpend / Math.max(1, sum(rows.filter(r=>last7.includes(r.date)).map(r=>r.spend_usd)));
+  // -- 5. Creative fatigue risk: shared single source of truth with Module 04.
+  // Both modules call computeCreativeFatigueRisk so identical filter slices
+  // produce identical numbers — by construction, not by convention.
+  const cfRisk = computeCreativeFatigueRisk(rows);
+  const fatiguePct = cfRisk.spendAtRiskPct;
 
   // -- 6. Cohort quality drift: 4 weekly cohorts vs 12-week trailing avg --
   const wkOf = iso => { const d=new Date(iso+"T00:00:00Z"); const day=d.getUTCDay(); d.setUTCDate(d.getUTCDate()-day); return d.toISOString().slice(0,10); };
@@ -1560,6 +1630,18 @@ function buildCopilotContext(){
     });
   }
 
+  // Module 04 creative fatigue summary (light path when nothing's flagged).
+  let creativeFatigue;
+  const cfr = computeCreativeFatigueRisk(filtered);
+  if(cfr.countPastThreshold > 0){
+    creativeFatigue = {
+      spend_at_risk_pct: +cfr.spendAtRiskPct.toFixed(3),
+      count_past_threshold: cfr.countPastThreshold,
+      worst_offender_id: cfr.worstOffender?.id || null,
+      worst_offender_decline_pct: cfr.worstOffender ? +cfr.worstOffender.declinePct.toFixed(3) : 0
+    };
+  }
+
   // Module 05 stashed incrementality test (max 1, light path otherwise)
   let runningTest;
   if(STATE.incrementalityTest){
@@ -1594,6 +1676,7 @@ function buildCopilotContext(){
     anomalies_top3: anomalies.slice(0,3),
     cohort_drift: driftSignals,
     ...(scenarioSummaries ? { scenarios: scenarioSummaries } : {}),
+    ...(creativeFatigue ? { creative_fatigue: creativeFatigue } : {}),
     ...(runningTest ? { running_incrementality_test: runningTest } : {}),
     portfolio_context: {
       totals: portfolioAgg,
@@ -1785,6 +1868,95 @@ function riskLensRulesTable(){
     <td class="r mono">${r.val}</td>
     <td class="r">${r.active ? '<span class="pill bad">FIRING</span>' : '<span class="pill good">clear</span>'}</td>
   </tr>`).join('');
+}
+
+/* =========================================================================
+   MODULE 04 — CREATIVE STUDIO · SHARED HELPERS
+   Single source of truth for "creative is past refresh" logic and the
+   portfolio-level fatigue-risk number. Module 04 (header KPI, alerts table,
+   curves) and Module 08 (Risk Console fatigue section) both read from these
+   functions, so the two modules are guaranteed to report identical numbers
+   on identical filter slices — by construction, not by convention.
+   ========================================================================= */
+
+/* Per-creative aggregation. Returns:
+     creative_id → { id, game, concept, ageAtEnd, peakIpm, last7Ipm,
+                     declinePct, last7Spend, totalSpend, daily:[{date,ipm,spend,age}], hasLast7 } */
+function creativeAggregates(rows, last7Dates){
+  const last7Set = new Set(last7Dates);
+  const map = {};
+  for(const r of rows){
+    const id = r.creative_id || 'C-unknown';
+    if(!map[id]){
+      map[id] = {
+        id, game: r.game, concept: r.concept || 'other',
+        ageAtEnd: 0, peakIpm: 0, last7Ipm: 0, declinePct: 0,
+        last7Spend: 0, totalSpend: 0, totalImpressions: 0, totalInstalls: 0,
+        daily: {}, hasLast7: false
+      };
+    }
+    const c = map[id];
+    if(!c.daily[r.date]) c.daily[r.date] = {imp:0, ins:0, spend:0, age: r.creative_age_days || 0};
+    const d = c.daily[r.date];
+    d.imp += r.impressions; d.ins += r.installs; d.spend += r.spend_usd;
+    d.age = r.creative_age_days || d.age;
+    c.totalSpend += r.spend_usd;
+    c.totalImpressions += r.impressions;
+    c.totalInstalls += r.installs;
+    if(last7Set.has(r.date)) c.hasLast7 = true;
+    if((r.creative_age_days || 0) > c.ageAtEnd) c.ageAtEnd = r.creative_age_days || 0;
+  }
+  for(const c of Object.values(map)){
+    const dailyArr = Object.entries(c.daily).map(([date, d]) => ({
+      date, ipm: d.imp ? 1000*d.ins/d.imp : 0, spend: d.spend, age: d.age
+    })).sort((a,b)=>a.date.localeCompare(b.date));
+    c.daily = dailyArr;
+    c.peakIpm = Math.max(...dailyArr.map(x=>x.ipm), 0.001);
+    const l7 = dailyArr.filter(x=>last7Set.has(x.date));
+    c.last7Ipm = l7.length ? mean(l7.map(x=>x.ipm)) : 0;
+    c.last7Spend = sum(l7.map(x=>x.spend));
+    c.declinePct = c.peakIpm > 0 ? (c.peakIpm - c.last7Ipm) / c.peakIpm : 0;
+  }
+  return map;
+}
+
+/* Past-refresh predicate. Returns flag + the reason(s) so the alerts table
+   can show why each creative was flagged. Spec rule: IPM dropped >20% from
+   peak OR creative_age > 30 days, whichever first. We additionally require
+   last-7d spend > 0 — flagging creatives that aren't running anymore is
+   noise, not signal. */
+function creativeIsPastRefresh(c){
+  if(!c.hasLast7 || c.last7Spend <= 0) return { flag:false, reasons:[] };
+  const reasons = [];
+  if(c.declinePct > 0.20) reasons.push(`IPM ${Math.round(c.declinePct*100)}% below peak`);
+  if(c.ageAtEnd > 30) reasons.push(`${c.ageAtEnd}d old`);
+  return { flag: reasons.length > 0, reasons };
+}
+
+/* Portfolio-level fatigue risk. Identical computation reused by Module 04
+   header KPI and Module 08 Risk Console fatigue %. */
+function computeCreativeFatigueRisk(rows){
+  if(!rows.length) return { spendAtRiskPct:0, countPastThreshold:0, worstOffender:null, totalLast7Spend:0, atRiskSpend:0, byCreative:{} };
+  const dates = [...new Set(rows.map(r=>r.date))].sort();
+  const last7 = dates.slice(-7);
+  const byCre = creativeAggregates(rows, last7);
+  const totalLast7Spend = sum(rows.filter(r => last7.includes(r.date)).map(r => r.spend_usd));
+  let atRiskSpend = 0, count = 0, worst = null;
+  for(const c of Object.values(byCre)){
+    const r = creativeIsPastRefresh(c);
+    if(r.flag){
+      atRiskSpend += c.last7Spend;
+      count++;
+      if(!worst || c.declinePct > worst.declinePct) worst = c;
+    }
+  }
+  return {
+    spendAtRiskPct: totalLast7Spend > 0 ? atRiskSpend / totalLast7Spend : 0,
+    countPastThreshold: count,
+    worstOffender: worst,
+    totalLast7Spend, atRiskSpend,
+    byCreative: byCre
+  };
 }
 
 /* =========================================================================
@@ -2183,6 +2355,321 @@ function fanChartSVG(bands, baselineBands, riskLens){
 }
 
 /* =========================================================================
+   MODULE 04 — CREATIVE STUDIO (view + handlers)
+   ========================================================================= */
+function csSetAB(side, creativeId){
+  if(!STATE.creativeAB) STATE.creativeAB = {a:null, b:null};
+  STATE.creativeAB[side] = creativeId;
+  rerender();
+}
+
+/* Per-concept "recent trend score" — mean IPM of creatives launched in the
+   last 28 days, sampled at ages 5-15 (where they're most representative of
+   current performance). Used to recommend which concept to refresh into. */
+function conceptTrendScores(byCreative, lastDate){
+  const launchCutoff = 28; // days
+  const cutoffDateMs = new Date(lastDate+'T00:00:00Z').getTime() - launchCutoff*86400000;
+  const scoresByConcept = {};
+  for(const c of Object.values(byCreative)){
+    if(!c.daily.length) continue;
+    // Exclude flagged creatives — recommending the pattern that's currently
+    // FAILING is exactly the wrong move (e.g., C-trip-02 has high early-age
+    // IPM that masks fast decay). Refresh-into recommendations should come
+    // from concepts whose recent exemplar is genuinely healthy.
+    if(creativeIsPastRefresh(c).flag) continue;
+    const firstDate = c.daily[0].date;
+    const launchMs = new Date(firstDate+'T00:00:00Z').getTime();
+    if(launchMs < cutoffDateMs) continue;
+    const sampleAges = c.daily.filter(d => d.age >= 5 && d.age <= 15);
+    if(!sampleAges.length) continue;
+    const meanIpm = mean(sampleAges.map(d => d.ipm));
+    if(!scoresByConcept[c.concept]) scoresByConcept[c.concept] = [];
+    scoresByConcept[c.concept].push(meanIpm);
+  }
+  const result = {};
+  for(const [k,v] of Object.entries(scoresByConcept)){
+    result[k] = mean(v);
+  }
+  return result;
+}
+
+/* Population trend per concept (gray line in fatigue curves) — mean IPM at
+   each age across all creatives ever in this concept. */
+function conceptPopulationCurves(byCreative){
+  const buckets = {};
+  for(const c of Object.values(byCreative)){
+    if(!buckets[c.concept]) buckets[c.concept] = {};
+    for(const d of c.daily){
+      if(!buckets[c.concept][d.age]) buckets[c.concept][d.age] = [];
+      buckets[c.concept][d.age].push(d.ipm);
+    }
+  }
+  const out = {};
+  for(const [concept, byAge] of Object.entries(buckets)){
+    out[concept] = Object.entries(byAge)
+      .map(([age, ipms]) => ({age:+age, ipm:mean(ipms), n:ipms.length}))
+      .sort((a,b)=>a.age-b.age);
+  }
+  return out;
+}
+
+/* Recent-creative trend per concept (gold line) — same as population but
+   filtered to creatives launched in the last 28 days. */
+function conceptRecentCurves(byCreative, lastDate){
+  const cutoffDateMs = new Date(lastDate+'T00:00:00Z').getTime() - 28*86400000;
+  const buckets = {};
+  for(const c of Object.values(byCreative)){
+    if(!c.daily.length) continue;
+    const launchMs = new Date(c.daily[0].date+'T00:00:00Z').getTime();
+    if(launchMs < cutoffDateMs) continue;
+    if(!buckets[c.concept]) buckets[c.concept] = {};
+    for(const d of c.daily){
+      if(!buckets[c.concept][d.age]) buckets[c.concept][d.age] = [];
+      buckets[c.concept][d.age].push(d.ipm);
+    }
+  }
+  const out = {};
+  for(const [concept, byAge] of Object.entries(buckets)){
+    out[concept] = Object.entries(byAge)
+      .map(([age, ipms]) => ({age:+age, ipm:mean(ipms), n:ipms.length}))
+      .sort((a,b)=>a.age-b.age);
+  }
+  return out;
+}
+
+function fatigueCurveSVG(concept, popCurve, recentCurve, opts={}){
+  const W = opts.W || 200, H = opts.H || 110, padL = 28, padR = 6, padT = 12, padB = 18;
+  const allIpms = [...(popCurve||[]).map(x=>x.ipm), ...(recentCurve||[]).map(x=>x.ipm)];
+  const yMax = Math.max(...allIpms, 1) * 1.15;
+  const xMax = Math.max(...(popCurve||[]).map(x=>x.age), ...(recentCurve||[]).map(x=>x.age), 30);
+  const X = a => padL + (a/xMax)*(W-padL-padR);
+  const Y = v => padT + (1 - v/yMax)*(H-padT-padB);
+  const line = arr => arr.length ? "M " + arr.map(p => X(p.age)+" "+Y(p.ipm)).join(" L ") : "";
+  let inner = `<text x="${padL}" y="9" fill="var(--ink)" font-size="10" font-weight="600">${concept}</text>`;
+  // Y ticks (just min/max)
+  inner += `<text x="${padL-3}" y="${padT+4}" text-anchor="end" fill="var(--ink-muted)" font-size="8">${yMax.toFixed(0)}</text>`;
+  inner += `<text x="${padL-3}" y="${H-padB+3}" text-anchor="end" fill="var(--ink-muted)" font-size="8">0</text>`;
+  // X axis baseline
+  inner += `<line x1="${padL}" y1="${H-padB}" x2="${W-padR}" y2="${H-padB}" stroke="var(--rule)"/>`;
+  inner += `<text x="${W-padR}" y="${H-padB+10}" text-anchor="end" fill="var(--ink-muted)" font-size="8">age ${xMax}d</text>`;
+  // Population gray line
+  if(popCurve && popCurve.length) inner += `<path d="${line(popCurve)}" stroke="var(--ink-muted)" stroke-width="1.2" fill="none" opacity="0.7"/>`;
+  // Recent gold line
+  if(recentCurve && recentCurve.length) inner += `<path d="${line(recentCurve)}" stroke="var(--gold)" stroke-width="1.6" fill="none"/>`;
+  return svg(W, H, inner);
+}
+
+function viewCreativeStudio(){
+  const rows = applyFilters(STATE.data);
+  if(!rows.length) return `<div class="card"><h2><span class="num">04</span> Creative Studio</h2><p>No data in current filter.</p></div>`;
+  const dates = [...new Set(rows.map(r=>r.date))].sort();
+  const lastDate = dates[dates.length-1];
+  const last7 = dates.slice(-7);
+  const last14Set = new Set(dates.slice(-14));
+
+  const cfRisk = computeCreativeFatigueRisk(rows);
+  const byCre = cfRisk.byCreative;
+
+  // Refresh alerts table
+  const alerts = Object.values(byCre)
+    .map(c => ({...c, refresh: creativeIsPastRefresh(c)}))
+    .filter(c => c.refresh.flag);
+  // Sort: default by current spend desc; Risk Lens ON by spend × decline desc
+  if(STATE.riskLens){
+    alerts.sort((a,b) => (b.last7Spend * b.declinePct) - (a.last7Spend * a.declinePct));
+  } else {
+    alerts.sort((a,b) => b.last7Spend - a.last7Spend);
+  }
+
+  // Refresh recommendation: best-performing recent concept
+  const trendScores = conceptTrendScores(byCre, lastDate);
+  const popCurves = conceptPopulationCurves(byCre);
+  const recentCurves = conceptRecentCurves(byCre, lastDate);
+  const trendEntries = Object.entries(trendScores).sort((a,b)=>b[1]-a[1]);
+  const recommendedConcept = trendEntries[0]?.[0] || null;
+  // Compute "above population" delta for the recommended concept
+  const popMeanForConcept = (cn) => {
+    const c = popCurves[cn] || [];
+    const sample = c.filter(p => p.age >= 5 && p.age <= 15);
+    return sample.length ? mean(sample.map(p=>p.ipm)) : 0;
+  };
+  const recommendedDelta = recommendedConcept
+    ? (trendScores[recommendedConcept] - popMeanForConcept(recommendedConcept)) / Math.max(0.01, popMeanForConcept(recommendedConcept))
+    : 0;
+
+  // Cannibalization detector: per game, find concepts with 2+ creatives whose
+  // combined last-7d spend > 25% of game's last-7d spend.
+  const gameSpend = {};
+  for(const r of rows){ if(last7.includes(r.date)){ gameSpend[r.game] = (gameSpend[r.game]||0) + r.spend_usd; } }
+  const cannibalizations = [];
+  for(const game of GAMES){
+    const conceptsHere = {};
+    for(const c of Object.values(byCre)){
+      if(c.game !== game || c.last7Spend <= 0) continue;
+      if(!conceptsHere[c.concept]) conceptsHere[c.concept] = { count:0, spend:0, ids:[] };
+      conceptsHere[c.concept].count++;
+      conceptsHere[c.concept].spend += c.last7Spend;
+      conceptsHere[c.concept].ids.push(c.id);
+    }
+    for(const [cn, info] of Object.entries(conceptsHere)){
+      if(info.count >= 2 && info.spend / Math.max(1, gameSpend[game]) > 0.25){
+        cannibalizations.push({ game, concept:cn, share: info.spend/gameSpend[game], ids:info.ids });
+      }
+    }
+  }
+
+  // A/B comparison
+  if(!STATE.creativeAB) STATE.creativeAB = { a: alerts[0]?.id || Object.keys(byCre)[0], b: null };
+  const liveCreativesNow = Object.values(byCre).filter(c => c.last7Spend > 0).sort((a,b)=>b.last7Spend - a.last7Spend);
+  if(!STATE.creativeAB.b && liveCreativesNow.length > 1){
+    STATE.creativeAB.b = liveCreativesNow.find(c => c.id !== STATE.creativeAB.a)?.id || null;
+  }
+  const abA = byCre[STATE.creativeAB.a];
+  const abB = byCre[STATE.creativeAB.b];
+  // Last-14d aggregates per creative for A/B comparison
+  const last14Agg = (c) => {
+    if(!c) return null;
+    const d14 = c.daily.filter(d => last14Set.has(d.date));
+    const sumImp = sum(d14.map(d => {
+      const iRow = rows.find(r => r.creative_id === c.id && r.date === d.date);
+      return iRow ? d.spend / iRow.spend_usd * iRow.impressions : 0;  // proxy via spend share
+    }));
+    // Simpler & more correct: aggregate from the rows directly
+    const r14 = rows.filter(r => r.creative_id === c.id && last14Set.has(r.date));
+    const tot = r14.reduce((s, r) => ({
+      spend: s.spend + r.spend_usd,
+      installs: s.installs + r.installs,
+      impressions: s.impressions + r.impressions,
+      clicks: s.clicks + r.clicks,
+      r1Sum: s.r1Sum + r.retention_d1 * r.installs
+    }), {spend:0, installs:0, impressions:0, clicks:0, r1Sum:0});
+    return {
+      ...c, l14Spend: tot.spend, l14Installs: tot.installs, l14Impressions: tot.impressions, l14Clicks: tot.clicks,
+      l14Ipm: tot.impressions ? 1000*tot.installs/tot.impressions : 0,
+      l14Ctr: tot.impressions ? tot.clicks/tot.impressions : 0,
+      l14Cvr: tot.clicks ? tot.installs/tot.clicks : 0,
+      l14R1: tot.installs ? tot.r1Sum/tot.installs : 0
+    };
+  };
+  const abAA = last14Agg(abA), abBB = last14Agg(abB);
+  // Significance via two-prop test on IPM (installs out of impressions)
+  const abP = (abAA && abBB && abAA.l14Impressions && abBB.l14Impressions)
+    ? twoProportionPValue(abAA.l14Installs, abAA.l14Impressions, abBB.l14Installs, abBB.l14Impressions)
+    : null;
+  const abPSym = (abAA && abBB) ? Math.min(abP || 1, twoProportionPValue(abBB.l14Installs, abBB.l14Impressions, abAA.l14Installs, abAA.l14Impressions)) : null;
+
+  // KPI: portfolio fatigue risk (shared with Module 8)
+  const fatigueClass = cfRisk.spendAtRiskPct > 0.20 ? 'bad' : cfRisk.spendAtRiskPct > 0.10 ? 'warn' : 'good';
+
+  // ---- Render ----
+  const refreshTooltip = recommendedConcept
+    ? `The '${recommendedConcept}' concept is showing the strongest recent IPM trend (${fmtSignedPct(recommendedDelta)} vs population). Consider testing a fresh creative in that direction.`
+    : 'No clear winning concept in recent data — refresh in any direction.';
+
+  const alertsTable = alerts.length ? `
+    <table>
+      <thead><tr>
+        <th>Creative</th><th>Game</th><th>Concept</th>
+        <th class="r">Age</th><th class="r">IPM peak → current</th><th class="r">Decline</th><th class="r">Last-7d spend</th>
+      </tr></thead>
+      <tbody>${alerts.map((c,i)=>`
+        <tr class="expandable" onclick="toggleWhy(this)">
+          <td><span class="mono">${escapeHTML(c.id)}</span></td>
+          <td>${escapeHTML(c.game)}</td>
+          <td><span class="pill info">${escapeHTML(c.concept)}</span></td>
+          <td class="r">${c.ageAtEnd}d</td>
+          <td class="r">${c.peakIpm.toFixed(1)} → ${c.last7Ipm.toFixed(1)}</td>
+          <td class="r diff-down">${fmtSignedPct(-c.declinePct)}</td>
+          <td class="r mono">${fmt$(c.last7Spend)}</td>
+        </tr>
+        <tr class="why-row" style="display:none"><td colspan="7"><div class="why">
+          <dl>
+            <dt>Flagged because</dt><dd>${c.refresh.reasons.join(' AND ')}</dd>
+            <dt>Trajectory</dt><dd>peak IPM ${c.peakIpm.toFixed(2)} on day-of-launch · last-7d IPM ${c.last7Ipm.toFixed(2)} · decline ${(c.declinePct*100).toFixed(0)}% over ${c.ageAtEnd} days · daily spend currently ${fmt$(c.last7Spend/7)}</dd>
+            <dt>Refresh into</dt><dd>${recommendedConcept
+              ? `<strong style="color:var(--gold)">${recommendedConcept}</strong> · recent (last-28d-launched) creatives in this concept run at IPM ${trendScores[recommendedConcept].toFixed(1)} at ages 5-15 — that's <strong>${fmtSignedPct(recommendedDelta)}</strong> vs the population trend for this concept. Test a fresh creative in that direction first.`
+              : 'No recent-launch concept has clearly better IPM than population — refresh based on internal preferences.'}</dd>
+          </dl>
+        </div></td></tr>`).join('')}
+      </tbody>
+    </table>` : `<p class="small">No creatives currently flagged for refresh in this filter slice. Healthy.</p>`;
+
+  const cannibCaption = cannibalizations.length ? `
+    <div class="small" style="margin-top:8px;padding:6px 12px;background:var(--felt);border-radius:4px;border-left:3px solid var(--warn);color:var(--warn)">
+      <strong>Concept concentration:</strong> ${cannibalizations.map(c => `${escapeHTML(c.game)} has ${(c.share*100).toFixed(0)}% of UA on '${escapeHTML(c.concept)}' creatives (${c.ids.length} live: ${c.ids.map(i=>`<span class="mono">${escapeHTML(i)}</span>`).join(', ')}) — diversification recommended.`).join(' · ')}
+    </div>` : '';
+
+  const fatigueCurves = `<div class="grid" style="grid-template-columns:repeat(3,1fr);gap:10px">
+    ${CONCEPT_TAGS.map(cn => fatigueCurveSVG(cn, popCurves[cn], recentCurves[cn])).join('')}
+  </div>
+  <div class="legend" style="margin-top:6px">
+    <span><span class="sw" style="background:var(--ink-muted);opacity:.7"></span>population (all historical creatives)</span>
+    <span><span class="sw" style="background:var(--gold)"></span>recent (launched in last 28d)</span>
+  </div>`;
+
+  // A/B section
+  const liveOptions = liveCreativesNow.map(c => `<option value="${escapeHTML(c.id)}">${escapeHTML(c.id)} · ${escapeHTML(c.game)} · ${escapeHTML(c.concept)} · ${c.ageAtEnd}d</option>`).join('');
+  const allOptions = Object.values(byCre).sort((a,b)=>a.id.localeCompare(b.id))
+    .map(c => `<option value="${escapeHTML(c.id)}">${escapeHTML(c.id)} · ${escapeHTML(c.game)} · ${escapeHTML(c.concept)}${c.last7Spend>0?'':' (retired)'}</option>`).join('');
+  const abRow = (label, va, vb, fmt) => {
+    if(!abAA || !abBB) return '';
+    const a = va(abAA), b = va(abBB);
+    return `<tr><td>${label}</td><td class="r mono">${fmt(a)}</td><td class="r mono">${fmt(b)}</td><td class="r mono small ${a>b?'diff-up':a<b?'diff-down':''}">${b!==0 ? fmtSignedPct((a-b)/b) : '—'}</td></tr>`;
+  };
+  const abSection = `
+    <div class="row">
+      <label class="small">Creative A</label>
+      <select onchange="csSetAB('a', this.value)" style="min-width:280px">${allOptions.replace(`value="${escapeHTML(STATE.creativeAB.a||'')}"`, `value="${escapeHTML(STATE.creativeAB.a||'')}" selected`)}</select>
+      <label class="small" style="margin-left:14px">Creative B</label>
+      <select onchange="csSetAB('b', this.value)" style="min-width:280px">${allOptions.replace(`value="${escapeHTML(STATE.creativeAB.b||'')}"`, `value="${escapeHTML(STATE.creativeAB.b||'')}" selected`)}</select>
+    </div>
+    ${abAA && abBB ? `
+      <table style="margin-top:10px">
+        <thead><tr><th>Metric (last 14d)</th><th class="r">${escapeHTML(abAA.id)}</th><th class="r">${escapeHTML(abBB.id)}</th><th class="r">A vs B</th></tr></thead>
+        <tbody>
+          ${abRow('Spend',         (x)=>x.l14Spend,       null, fmt$)}
+          ${abRow('IPM',           (x)=>x.l14Ipm,         null, v=>v.toFixed(2))}
+          ${abRow('CTR',           (x)=>x.l14Ctr,         null, v=>fmtPct(v,2))}
+          ${abRow('CVR',           (x)=>x.l14Cvr,         null, v=>fmtPct(v,2))}
+          ${abRow('D1 retention',  (x)=>x.l14R1,          null, v=>fmtPct(v,1))}
+        </tbody>
+      </table>
+      <p class="small" style="margin-top:8px">
+        IPM significance (two-proportion test on installs/impressions, last 14d, two-sided):
+        <span class="pill ${abPSym !== null && abPSym < 0.05 ? 'good' : 'warn'}">p = ${abPSym !== null ? abPSym.toFixed(3) : '—'}</span>
+        ${abPSym !== null && abPSym < 0.05 ? ` · IPM difference is statistically significant.` : ` · difference is not significant at α=0.05.`}
+        <span class="small" style="color:var(--ink-muted)">Test math reused from Module 05 — single source of truth.</span>
+      </p>
+    ` : `<p class="small">Pick two creatives to compare.</p>`}
+  `;
+
+  return `<div class="card">
+    <h2><span class="num">04</span> Creative Studio
+      <span class="sub">refresh alerts · fatigue curves · A/B · concept recommender ${STATE.riskLens?'<span class="pill warn">Risk Lens · spend×decline sort</span>':''}</span>
+    </h2>
+    <p class="lede">Where the schema's <span class="mono">creative_id</span> column actually pays off. Three views: alerts (what to replace, sized by spend), curves (which concepts are aging well — and which are quietly turning), A/B (head-to-head on last 14d). Telling you to refresh isn't enough; the alert "Why this?" suggests <em>which concept to refresh into</em>, based on the gold-line winners.</p>
+
+    <div class="kpi-row">
+      <div class="kpi"><div class="label">Creative Fatigue Risk</div><div class="value"><span class="pill ${fatigueClass}">${fmtPct(cfRisk.spendAtRiskPct,0)}</span></div><div class="small">of last-7d spend on past-refresh creatives · same number as Module 08</div></div>
+      <div class="kpi"><div class="label">Creatives flagged</div><div class="value">${cfRisk.countPastThreshold}</div></div>
+      <div class="kpi"><div class="label">Worst offender</div><div class="value mono" style="font-size:14px">${cfRisk.worstOffender ? cfRisk.worstOffender.id : '—'}</div><div class="small">${cfRisk.worstOffender ? `${(cfRisk.worstOffender.declinePct*100).toFixed(0)}% IPM decline · ${cfRisk.worstOffender.ageAtEnd}d old`:''}</div></div>
+      <div class="kpi"><div class="label">Recommended refresh direction</div><div class="value" style="color:var(--gold);font-size:16px">${recommendedConcept || '—'}</div><div class="small">${recommendedConcept ? `${fmtSignedPct(recommendedDelta)} vs population` : ''}</div></div>
+    </div>
+
+    <h3>Refresh alerts ${STATE.riskLens ? '· sorted by spend × decline (Risk Lens)' : '· sorted by current spend exposed'}</h3>
+    ${alertsTable}
+    ${cannibCaption}
+
+    <h3>Fatigue curves · IPM by creative age (small-multiples per concept)</h3>
+    <p class="small">Population gray = average IPM across all historical creatives in this concept · Recent gold = creatives launched in the last 28 days. Where gold lies above gray, the concept is rejuvenating; below gray means fresh creatives in this concept are degrading. Watch for inflections — that's where alerts will fire next.</p>
+    ${fatigueCurves}
+
+    <h3>Creative A/B comparison · last 14 days</h3>
+    ${abSection}
+  </div>`;
+}
+
+/* =========================================================================
    MODULE 05 — INCREMENTALITY (view + handlers)
    ========================================================================= */
 function itToggleGeo(side, geo){
@@ -2461,7 +2948,7 @@ function renderView(){
     case "01": html = viewBudgetAllocator(); break;
     case "02": html = viewPaybackLTV(); break;
     case "03": html = viewScenarioPlanner(); break;
-    case "04": html = viewStub("04","Creative Studio"); break;
+    case "04": html = viewCreativeStudio(); break;
     case "05": html = viewIncrementality(); break;
     case "06": html = viewStub("06","Competitive"); break;
     case "07": html = `<div class="card"><h2><span class="num">07</span> AI Co-pilot
