@@ -539,10 +539,13 @@ function aggregateBy(rows, keyFn){
 
 /* ---------- SVG primitives (kept lean — per-module charts compose these) ---------- */
 function svg(w,h,inner,extra="",maxW=null){
-  // maxW (optional, in px) caps the rendered SVG width so it doesn't scale
-  // unboundedly when its parent container is wider than the design size.
-  // Default null preserves prior behavior (SVG fills parent width).
-  const mw = maxW != null ? `;max-width:${maxW}px` : '';
+  // maxW (px) caps the rendered SVG width so internal text doesn't balloon
+  // when the parent container is wider than the design size. DEFAULT now
+  // = viewBox width — every chart is capped at its design size by default.
+  // Pass an explicit maxW to allow some headroom (e.g., satCurveSVG uses
+  // 320 for a viewBox of 280). Pass 0/Infinity to opt out.
+  const effectiveMaxW = (maxW != null && isFinite(maxW)) ? maxW : (maxW === 0 || maxW === Infinity ? null : w);
+  const mw = effectiveMaxW != null ? `;max-width:${effectiveMaxW}px` : '';
   return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="xMidYMid meet" ${extra} style="width:100%;height:auto;display:block${mw}">${inner}</svg>`;
 }
 function axisY(x,yT,h,ticks,fmt){
@@ -1514,7 +1517,7 @@ function viewBudgetAllocator(){
   // child SVG (width:100%) taking a full row. minmax(280px,1fr) lets the
   // grid auto-fit on narrower viewports.
   const satChartHTML = `
-    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;margin-top:6px">
+    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:6px">
       ${top4.map(c => satCurveSVG(c, 280, 150)).join('')}
     </div>
     <div class="legend">
@@ -1639,7 +1642,10 @@ function whyConstraint(c, A, rec){
 
 function satCurveSVG(c, W, H){
   const padL=42,padR=8,padT=14,padB=22;
-  const sMax = Math.max(c.cur_s*1.6, c.rec_s*1.4, 5e4);
+  // X-axis ranges to a tight envelope around operating points + the 95%
+  // saturation point (3/b). Removed the 50K hard floor that was leaving
+  // most of the chart empty for small-spend cells like ASA.
+  const sMax = Math.max(c.cur_s * 1.6, c.rec_s * 1.4, 3 / c.fit.b);
   const roasMax = c.fit.a * c.fit.b; // ROAS at s→0
   const rMax = roasMax * 1.05;
   const xs = []; for(let i=0;i<=60;i++){ const s = i*sMax/60;
@@ -2132,7 +2138,10 @@ function viewRiskConsole(){
 
 function corrMatrixSVG(corrM){
   const N = CHANNELS.length;
-  const cell = 38, padL=110, padT=110, W=padL+N*cell+10, H=padT+N*cell+10;
+  // padT/padL bumped from 110 to 140 — rotated -45° column headers ("Google
+  // UAC", "ironSource") were extending up-and-to-the-left from their anchor
+  // points and crashing into the row labels at the top-left corner.
+  const cell = 38, padL=140, padT=140, W=padL+N*cell+10, H=padT+N*cell+10;
   const color = c => {
     // Diverging gold/teal: c near 1 → gold, near 0 → felt, negative → cool
     if(c >= 0.7) return '#c8423a';        // pseudo-diversification red
@@ -3952,7 +3961,10 @@ function asoLandscapeCaption(){
 }
 
 function competitiveTrendsSVG(competitiveData, mwData, metric, label){
-  const W = 460, H = 220, padL = 50, padR = 90, padT = 14, padB = 28;
+  // padR shrunk from 90 to 14 — inline right-edge labels (which collided
+  // with each other when 8 lines converged on the right margin) are gone;
+  // titles now live in a bottom legend block emitted alongside the SVG.
+  const W = 460, H = 220, padL = 50, padR = 14, padT = 14, padB = 28;
   const allTitles = [...MW_TITLES.map(t => ({id:t.id, title:t.title, isMW:true})),
                      ...COMPETITOR_CATALOG.map(c => ({id:c.id, title:c.title, isMW:false}))];
   const seriesById = {};
@@ -3978,6 +3990,7 @@ function competitiveTrendsSVG(competitiveData, mwData, metric, label){
   });
   // Lines
   let inkIdx = 0;
+  const legendItems = []; // collected per-line (color, title, isMW) for bottom legend
   for(const t of allTitles){
     const series = seriesById[t.id];
     if(!series.length) continue;
@@ -3991,11 +4004,15 @@ function competitiveTrendsSVG(competitiveData, mwData, metric, label){
     const w = t.isMW ? 2 : 1.2;
     const opacity = t.isMW ? 1.0 : 0.7;
     inner += `<path d="${path}" stroke="${color}" stroke-width="${w}" fill="none" opacity="${opacity}"/>`;
-    // Label at right edge
-    const lastPt = points[points.length-1];
-    inner += `<text x="${lastPt.x + 4}" y="${lastPt.y + 3}" fill="${color}" font-size="9" opacity="${opacity}">${escapeHTML(t.title.length > 22 ? t.title.slice(0,21)+'…' : t.title)}</text>`;
+    legendItems.push({color, title: t.title, isMW: t.isMW, opacity});
   }
-  return svg(W, H, inner);
+  const legendHtml = `<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:2px 12px;font-size:11px;margin-top:6px;color:var(--ink-dim)">
+    ${legendItems.map(li => `<span style="display:inline-flex;align-items:center;gap:6px;opacity:${li.opacity}">
+      <span style="display:inline-block;width:12px;height:2px;background:${li.color};flex-shrink:0"></span>
+      <span style="${li.isMW?'color:var(--gold);font-weight:600':''}">${escapeHTML(li.title)}</span>
+    </span>`).join('')}
+  </div>`;
+  return svg(W, H, inner) + legendHtml;
 }
 
 function asoMatrixSVG(){
