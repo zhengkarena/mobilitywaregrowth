@@ -1431,29 +1431,44 @@ const RISK_LENS_AUGMENT = `\n\n[RISK LENS ON]
 - "worst_case" must include a dollar magnitude.`;
 
 async function copilotAsk(question){
+  if(!question || !question.trim()) return;
+  STATE.copilot.lastQuestion = question;
   if(!STATE.apiKey){ STATE.copilot.error = "no_key"; renderCopilot(); return; }
-  STATE.copilot.loading = true; STATE.copilot.error = null; STATE.copilot.lastResponse = null;
+  STATE.copilot.loading = true; STATE.copilot.error = null; STATE.copilot.errorStatus = null; STATE.copilot.lastResponse = null;
   renderCopilot();
   try {
     const ctx = buildCopilotContext();
     const ctxStr = JSON.stringify(ctx, null, 2);
     const sys = COPILOT_SYSTEM_PROMPT + (STATE.riskLens ? RISK_LENS_AUGMENT : '');
+    // OpenAI requires the literal substring "json" (case-insensitive) to appear
+    // in any message when response_format=json_object. If a future edit removes
+    // it from the system prompt, fall back to plain text mode so we don't 400.
+    const userMsg = question + "\n\nData context (JSON):\n" + ctxStr;
+    const haveJsonKeyword = /json/i.test(sys) || /json/i.test(userMsg);
+    if(!haveJsonKeyword){
+      console.warn('[Co-pilot] Neither system nor user message contains "json"; '+
+                   'falling back to plain text response (response_format dropped).');
+    }
+    const body = {
+      model: STATE.copilot.model,
+      messages: [
+        { role:"system", content: sys },
+        { role:"user", content: userMsg }
+      ],
+      temperature: 0.2
+    };
+    if(haveJsonKeyword) body.response_format = { type:"json_object" };
+
     const res = await fetch("https://api.openai.com/v1/chat/completions", {
       method:"POST",
       headers:{ "Content-Type":"application/json", "Authorization":"Bearer "+STATE.apiKey },
-      body: JSON.stringify({
-        model: STATE.copilot.model,
-        messages: [
-          { role:"system", content: sys },
-          { role:"user", content: question + "\n\nData context (JSON):\n" + ctxStr }
-        ],
-        response_format: { type:"json_object" },
-        temperature: 0.2
-      })
+      body: JSON.stringify(body)
     });
+    STATE.copilot.errorStatus = res.status;
     if(res.status === 401){ STATE.copilot.error = "bad_key"; STATE.copilot.loading=false; renderCopilot(); return; }
     if(res.status === 429){ STATE.copilot.error = "rate_limit"; STATE.copilot.loading=false; renderCopilot(); return; }
-    if(!res.ok){ STATE.copilot.error = "http_"+res.status; STATE.copilot.loading=false; renderCopilot(); return; }
+    if(res.status >= 500){ STATE.copilot.error = "server_5xx"; STATE.copilot.loading=false; renderCopilot(); return; }
+    if(!res.ok){ STATE.copilot.error = "http_other"; STATE.copilot.loading=false; renderCopilot(); return; }
     const data = await res.json();
     const raw = data.choices?.[0]?.message?.content || "{}";
     let parsed = null;
@@ -1485,12 +1500,27 @@ function renderCopilot(){
   } else if(cp.error){
     const map = {
       no_key: "Add your OpenAI key in Settings.",
-      bad_key: "Key was rejected (401). Re-enter in Settings.",
+      bad_key: "Key was rejected. Update it in Settings and retry.",
       rate_limit: "Rate limited — slow down and retry in a minute.",
-      parse: "AI returned malformed JSON. Raw response below.",
+      server_5xx: "OpenAI service is temporarily unavailable. This is on their end — try again in a moment.",
+      http_other: "Unexpected response from OpenAI.",
+      parse: "AI returned a response missing the required fields. Raw response below.",
       network: "Network error — check connection and retry."
     };
-    body = `<div class="err">${map[cp.error] || ('Error: '+cp.error)}</div>`;
+    const status = cp.errorStatus ? `<span class="mono" style="font-size:10.5px;color:var(--ink-muted);margin-left:6px">HTTP ${cp.errorStatus}</span>` : '';
+    const friendly = map[cp.error] || `Unexpected error.`;
+    // Retry affordances: 401 reroutes through Settings; everything else re-runs the same question.
+    const canRetry = !!cp.lastQuestion && cp.error !== 'no_key';
+    let retryBtn = '';
+    if(canRetry){
+      if(cp.error === 'bad_key'){
+        retryBtn = `<button class="ghost" style="margin-top:8px" onclick="openSettings()">Update API key…</button>
+                    <button class="ghost" style="margin-top:8px" onclick="copilotAsk(STATE.copilot.lastQuestion)">Retry</button>`;
+      } else {
+        retryBtn = `<button class="ghost" style="margin-top:8px" onclick="copilotAsk(STATE.copilot.lastQuestion)">Retry</button>`;
+      }
+    }
+    body = `<div class="err">${friendly}${status}${retryBtn}</div>`;
     if(cp.lastResponse?.raw) body += `<div class="block mono" style="max-height:200px;overflow:auto">${cp.lastResponse.raw.replace(/[<>&]/g, c=>({"<":"&lt;",">":"&gt;","&":"&amp;"}[c]))}</div>`;
   } else if(cp.lastResponse){
     const r = cp.lastResponse;
