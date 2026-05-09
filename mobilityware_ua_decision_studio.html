@@ -1202,6 +1202,7 @@ function viewRiskConsole(){
 
     <h3>♠ Concentration (Herfindahl-Hirschman Index)</h3>
     <p class="small">Cell-level (game × channel) HHI = ${hhiCell.toFixed(3)} · Channel-only HHI = ${hhiCh.toFixed(3)}. Channel-only answers <em>"are we over-reliant on one channel."</em> Cell-level answers <em>"is the whole portfolio one bet."</em></p>
+    ${hhiCell < 0.15 && hhiCh < 0.15 ? `<p class="small" style="color:var(--ink-muted);font-style:italic">↳ Reading Low because spend is currently spread evenly. Filter to a single game or to two channels (top bar) to see how the readout moves under realistic concentration.</p>` : ''}
 
     <h3>♥ Channel ROAS correlation · last ${dates.length} days</h3>
     ${corrMatrixSVG(corrM)}
@@ -1514,9 +1515,12 @@ function renderCopilot(){
     return parts.length ? "filter: "+parts.join(" · ") : "filter: portfolio (all)";
   })();
 
+  const lensBadge = STATE.riskLens
+    ? `<span class="pill warn" title="System prompt augmented: confidence downgrades on HHI&gt;0.25, D30 drift&lt;-10%, or single-channel&gt;40% spend. Risks must be quantified.">Risk Lens · downgrade rules ON</span>`
+    : `<span class="pill info">${STATE.copilot.model}</span>`;
   el.innerHTML = `
-    <h2>♦ AI Co-pilot ${STATE.riskLens?'<span class="pill warn">Risk Lens</span>':'<span class="pill info">'+STATE.copilot.model+'</span>'}</h2>
-    <div class="ctx">${filterSummary} · model ${STATE.copilot.model}</div>
+    <h2>♦ AI Co-pilot ${lensBadge}</h2>
+    <div class="ctx">${filterSummary} · model ${STATE.copilot.model}${STATE.riskLens?' · <a onclick="switchTab(\'07\')" style="cursor:pointer">view active prompt</a>':''}</div>
     <div class="suggested">
       <button class="chip" onclick="copilotAsk('Why did Solitaire D7 ROAS drop in the last 7 days? Be specific about which slice is responsible.')">Why did Solitaire D7 ROAS drop last week?</button>
       <button class="chip" onclick="copilotAsk('I have $50K to deploy today. Where exactly should it go and why?')">Where should I move $50K today?</button>
@@ -1532,6 +1536,35 @@ function renderCopilot(){
   `;
 }
 function escapeHTML(s){ return String(s||'').replace(/[<>&"']/g, c=>({"<":"&lt;",">":"&gt;","&":"&amp;",'"':"&quot;","'":"&#39;"}[c])); }
+
+/* Risk Lens downgrade rules — evaluated against the currently filtered data
+   so the user can see exactly which rules would fire on this slice. */
+function riskLensRulesTable(){
+  const rows = applyFilters(STATE.data);
+  if(!rows.length) return `<tr><td colspan="4" class="small">No data in current filter.</td></tr>`;
+  const totalSpend = sum(rows.map(r=>r.spend_usd));
+  const byCell = aggregateBy(rows, r => r.game+"||"+r.channel);
+  const byCh   = aggregateBy(rows, r => r.channel);
+  const hhi = sum([...byCell.values()].map(g => Math.pow(g.spend/totalSpend, 2)));
+  const ctx = buildCopilotContext();
+  const worstD30 = ctx.cohort_drift.reduce((m,d)=>Math.min(m, d.ret_d30_change), 0);
+  let topChShare = 0, topChName = '';
+  for(const g of byCh.values()){
+    const sh = g.spend/totalSpend;
+    if(sh > topChShare){ topChShare = sh; topChName = g.key; }
+  }
+  const rules = [
+    { trig: "(a) Cell-level HHI", thresh: "&gt; 0.25", val: hhi.toFixed(3), active: hhi > 0.25 },
+    { trig: "(b) Worst game×geo D30 drift", thresh: "&lt; −10%", val: fmtSignedPct(worstD30), active: worstD30 < -0.10 },
+    { trig: "(c) Top channel share", thresh: "&gt; 40%", val: `${escapeHTML(topChName)} · ${fmtPct(topChShare,1)}`, active: topChShare > 0.40 }
+  ];
+  return rules.map(r => `<tr>
+    <td>${r.trig}</td>
+    <td class="small">${r.thresh}</td>
+    <td class="r mono">${r.val}</td>
+    <td class="r">${r.active ? '<span class="pill bad">FIRING</span>' : '<span class="pill good">clear</span>'}</td>
+  </tr>`).join('');
+}
 
 /* ---------- Stubs for Phase 2 tabs ---------- */
 function viewStub(num,name){
@@ -1553,12 +1586,27 @@ function renderView(){
     case "05": html = viewStub("05","Incrementality"); break;
     case "06": html = viewStub("06","Competitive"); break;
     case "07": html = `<div class="card"><h2><span class="num">07</span> AI Co-pilot
-      <span class="sub">decision-grade structured answers · OpenAI</span></h2>
-      <p class="lede">The Co-pilot lives permanently in the right rail so it's available from any tab. This page documents what it does and how it's wired.</p>
-      <h3>System prompt</h3>
-      <pre class="mono" style="background:var(--felt);padding:10px;border-radius:4px;white-space:pre-wrap;color:var(--ink-dim);font-size:11.5px">${escapeHTML(COPILOT_SYSTEM_PROMPT)}${STATE.riskLens?escapeHTML(RISK_LENS_AUGMENT):''}</pre>
+      <span class="sub">decision-grade structured answers · OpenAI · ${STATE.riskLens?'<span class="pill warn">Risk Lens active</span>':'<span class="pill info">Risk Lens off</span>'}</span></h2>
+      <p class="lede">The Co-pilot lives permanently in the right rail so it's available from any tab. This page documents what it does, what it sees, and — when Risk Lens is on — what extra rules are being enforced on its behavior.</p>
+
+      <h3>Active system prompt${STATE.riskLens?' <span class="pill warn">+ Risk Lens augmentation</span>':''}</h3>
+      <pre class="mono" style="background:var(--felt);padding:10px;border-radius:4px;white-space:pre-wrap;color:var(--ink-dim);font-size:11.5px;line-height:1.5">${escapeHTML(COPILOT_SYSTEM_PROMPT)}${STATE.riskLens?`<span style="color:var(--gold);background:rgba(212,175,55,.10);display:block;padding:8px;border-left:3px solid var(--gold);margin-top:8px">${escapeHTML(RISK_LENS_AUGMENT.trim())}</span>`:''}</pre>
+      ${STATE.riskLens
+        ? `<p class="small" style="color:var(--gold-soft)">↳ Risk Lens is ON. The highlighted block above is appended to the system prompt on every Co-pilot call. Toggle it off in the top bar to see the base prompt only.</p>`
+        : `<p class="small">↳ Toggle Risk Lens (top bar) to see the augmentation that gets appended to the system prompt — quantified-risks requirement plus three hard confidence-downgrade rules.</p>`}
+
+      <h3>Confidence downgrade rules (only active under Risk Lens)</h3>
+      <table style="font-size:12.5px">
+        <thead><tr><th>Trigger</th><th>Threshold</th><th class="r">Currently</th><th class="r">Active?</th></tr></thead>
+        <tbody>
+          ${riskLensRulesTable()}
+        </tbody>
+      </table>
+      <p class="small">When any rule fires under Risk Lens, the AI is instructed to drop its <span class="mono">confidence</span> field one level (high → medium → low). The rules are evaluated by the AI from the data context — they're not enforced post-hoc.</p>
+
       <h3>Data context shape (≤4KB, sent on every ask)</h3>
       <pre class="mono" style="background:var(--felt);padding:10px;border-radius:4px;white-space:pre-wrap;color:var(--ink-dim);font-size:11px;max-height:340px;overflow:auto">${escapeHTML(JSON.stringify(buildCopilotContext(), null, 2))}</pre>
+
       <h3>Privacy</h3>
       <p class="small">Key is stored in <span class="mono">localStorage</span> on this device. Never logged, never sent to any host other than <span class="mono">api.openai.com</span>. The compact summary above contains aggregates only — never per-row impressions, IDs, or PII.</p>
       </div>`; break;
