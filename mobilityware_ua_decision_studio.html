@@ -1802,12 +1802,21 @@ function srSaveScenario(){
 function srRemoveScenario(idx){ STATE.scenarios.splice(idx,1); rerender(); }
 function srToggleCompare(){ STATE.compareDelta = !STATE.compareDelta; rerender(); }
 function srLoadDemoScenario(){
-  // The interview-moment scenario: shift TriPeaks BR Meta → ASA, 100%.
+  // The interview-moment combo: respond to BOTH injected anomalies and
+  // redeploy the freed budget into the high-marginal-ROAS channel. Three
+  // coherent decision-maker moves in one scenario.
+  //   1. Cohort drift in TriPeaks×BR — shift those Meta dollars to ASA.
+  //   2. Acute ROAS drop in Solitaire×iOS×US Meta — pull back 50%.
+  //   3. ASA is undersaturated and the highest-marginal channel — boost 1.3x.
   STATE.draft = {
-    name: 'Shift TriPeaks BR · Meta→ASA',
-    rules: [{ type:'shift',
-              filter:{game:['Solitaire TriPeaks'], geo:['BR'], channel:['Meta']},
-              toChannel:'ASA', pct:1.0 }]
+    name: 'Respond to anomalies (TriPeaks BR · Solitaire iOS US · ASA)',
+    rules: [
+      { type:'shift', filter:{game:['Solitaire TriPeaks'], geo:['BR'], channel:['Meta']},
+        toChannel:'ASA', pct:1.0 },
+      { type:'scale', filter:{game:['Solitaire'], os:['iOS'], geo:['US'], channel:['Meta']},
+        multiplier: 0.5 },
+      { type:'scale', filter:{channel:['ASA']}, multiplier: 1.3 }
+    ]
   };
   rerender();
 }
@@ -1955,7 +1964,7 @@ function viewScenarioPlanner(){
              oninput="srSetDraftName(this.value)" style="flex:1;min-width:200px"/>
       <button class="ghost" onclick="srAddRule('scale')">+ scale rule</button>
       <button class="ghost" onclick="srAddRule('shift')">+ shift rule</button>
-      <button class="ghost" onclick="srLoadDemoScenario()" title="Loads: shift TriPeaks BR Meta→ASA 100%">↺ demo scenario</button>
+      <button class="ghost" onclick="srLoadDemoScenario()" title="Loads a 3-rule combo responding to both injected anomalies and redeploying into ASA">↺ load demo: respond to anomalies</button>
       <button class="primary" onclick="srSaveScenario()">Save scenario</button>
     </div>
     ${STATE.draft.rules.length ? `
