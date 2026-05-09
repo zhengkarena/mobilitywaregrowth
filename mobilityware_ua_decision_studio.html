@@ -1188,12 +1188,136 @@ function renderDataSourceToggle(){
   </div>${!isDemo && hasUpload ? '<a onclick="openUploadModal()" style="cursor:pointer;color:var(--gold-soft);font-size:11px;margin-left:8px">(change…)</a>' : ''}`;
 }
 
+/* Build a static, branded export. Clones the live DOM, strips interactive
+   elements (modals, file pickers, toggles), bakes in a header metadata
+   block, replaces the Co-pilot panel with an inactive notice, removes the
+   <script> so re-opening the file doesn't re-run init() and overwrite
+   the rendered state. Files like this can be sent to a stakeholder and
+   read coherently offline weeks after export. */
 function exportView(){
-  const html = "<!doctype html>\n"+document.documentElement.outerHTML;
-  const blob = new Blob([html],{type:"text/html"});
-  const a = document.createElement("a");
+  const exportTs = new Date().toISOString();
+  const dateForFilename = exportTs.slice(0,10).replace(/-/g,'');
+  const clone = document.documentElement.cloneNode(true);
+
+  // 1. Strip any open modals (Settings modal could contain the API key)
+  clone.querySelectorAll('.modal-bg').forEach(m => m.remove());
+
+  // 2. Replace the data-source toggle with a static label
+  const dsSlot = clone.querySelector('#dataSourceSlot');
+  if(dsSlot){
+    const isUpload = STATE.dataSource === 'uploaded' && STATE.uploadMeta;
+    const lbl = isUpload
+      ? `Dataset: <strong>${escapeHTML(STATE.uploadMeta.filename)}</strong> <span class="small">(${STATE.uploadMeta.rowCount.toLocaleString()} rows)</span>`
+      : `Dataset: <strong>simulated demo data</strong> <span class="small">(seed 42)</span>`;
+    dsSlot.outerHTML = `<span class="small" style="color:var(--ink-dim);font-size:12px">${lbl}</span>`;
+  }
+
+  // 3. Remove Settings + Export buttons (meaningless in static export);
+  //    Risk Lens toggle stays visible but inert (state baked into body class).
+  clone.querySelectorAll('.topbar button.ghost').forEach(b => {
+    const txt = (b.textContent || '').trim();
+    if(/Settings|Export/.test(txt)) b.remove();
+  });
+
+  // 4. Replace filter selects with static pill labels
+  const filterEl = clone.querySelector('#filters');
+  if(filterEl){
+    const f = STATE.filters;
+    const summarize = (active, all) => active.length === all.length ? 'all' : active.join(', ');
+    const parts = [
+      `Game: ${summarize(f.games, GAMES)}`,
+      `Channel: ${summarize(f.channels, CHANNELS)}`,
+      `Geo: ${summarize(f.geos, GEOS)}`,
+      `OS: ${summarize(f.os, OS_LIST)}`
+    ];
+    if(f.dateFrom || f.dateTo) parts.push(`Date: ${f.dateFrom||'—'} → ${f.dateTo||'—'}`);
+    filterEl.outerHTML = `<div class="filters" style="font-size:11px;flex-wrap:wrap;gap:4px">
+      ${parts.map(p => `<span class="pill" style="background:var(--felt);color:var(--ink-dim);font-weight:400;cursor:default;font-size:11px">${escapeHTML(p)}</span>`).join('')}
+    </div>`;
+  }
+
+  // 5. Replace the Co-pilot panel
+  const copilotEl = clone.querySelector('#copilot');
+  if(copilotEl){
+    copilotEl.innerHTML = `<h2>♦ AI Co-pilot <span class="pill" style="background:var(--felt);color:var(--ink-muted);font-size:10px">inactive in export</span></h2>
+      <div class="empty">
+        <strong>Co-pilot inactive in exports.</strong><br><br>
+        API key not included in exports — your key remains local to the browser where it was entered. The structured-answer panel only renders against a live OpenAI connection.<br><br>
+        Reopen the live tool at <span class="mono">mobilityware_ua_decision_studio.html</span> with your API key for AI analysis.
+      </div>`;
+  }
+
+  // 6. Make tabs visibly inert (cursor + onclick removed)
+  const tabsEl = clone.querySelector('#tabs');
+  if(tabsEl){
+    tabsEl.querySelectorAll('.tab').forEach(t => {
+      t.removeAttribute('onclick');
+      t.style.cursor = 'default';
+      if(!t.classList.contains('active')) t.style.opacity = '0.5';
+    });
+  }
+
+  // 7. Insert metadata header block right after the lens-banner
+  const datasetDescription = (STATE.dataSource === 'uploaded' && STATE.uploadMeta)
+    ? `uploaded — <span class="mono">${escapeHTML(STATE.uploadMeta.filename)}</span> (${STATE.uploadMeta.rowCount.toLocaleString()} rows, ${STATE.uploadMeta.dateRange[0]} to ${STATE.uploadMeta.dateRange[1]})`
+    : `simulated demo data (90 days, seed 42)`;
+  const filterDesc = (() => {
+    const f = STATE.filters; const out = [];
+    if(f.games.length < GAMES.length) out.push('Game: '+f.games.join(','));
+    if(f.channels.length < CHANNELS.length) out.push('Channel: '+f.channels.join(','));
+    if(f.geos.length < GEOS.length) out.push('Geo: '+f.geos.join(','));
+    if(f.os.length < OS_LIST.length) out.push('OS: '+f.os.join(','));
+    if(f.dateFrom||f.dateTo) out.push('Date: '+(f.dateFrom||'—')+' → '+(f.dateTo||'—'));
+    return out.length ? out.join(' · ') : 'all data, no filters';
+  })();
+  const activeTabName = (TABS.find(t => t.id === STATE.activeTab) || {label:'?'}).label;
+  const metaHtml = `<div style="background:var(--felt);border:1px solid var(--rule);border-left:3px solid var(--gold);border-radius:4px;padding:10px 14px;margin:0 16px 6px;font-size:12px;color:var(--ink);line-height:1.65">
+    <div style="font-size:10px;color:var(--ink-muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:4px">Static export</div>
+    <strong style="color:var(--gold)">UA Decision Studio</strong> · MobilityWare · Growth · Decision Layer<br>
+    Exported: <span class="mono">${exportTs}</span><br>
+    Active tab: <strong>${escapeHTML(activeTabName)}</strong><br>
+    Dataset: ${datasetDescription}<br>
+    Filters at export: ${escapeHTML(filterDesc)}<br>
+    Risk Lens: <strong>${STATE.riskLens ? 'ON' : 'OFF'}</strong>
+  </div>`;
+  const banner = clone.querySelector('.lens-banner');
+  if(banner && banner.parentNode){
+    const wrapper = document.createElement('div');
+    wrapper.innerHTML = metaHtml;
+    banner.parentNode.insertBefore(wrapper.firstChild, banner.nextSibling);
+  }
+
+  // 8. Footer line
+  const footer = clone.querySelector('.footer-note');
+  if(footer){
+    footer.innerHTML = `Static export · all numbers fixed at the export timestamp above. Static interactivity by design.<br>
+      To interact with this data: open <span class="mono">mobilityware_ua_decision_studio.html</span>, switch to Uploaded data, and load the same CSV.`;
+  }
+
+  // 9. Inject CSS to neutralize remaining interactive affordances
+  const styleTag = clone.querySelector('style');
+  if(styleTag){
+    styleTag.textContent += `
+      /* Static export — interactivity disabled */
+      input,select,textarea{pointer-events:none;opacity:0.7}
+      .toggle{pointer-events:none;opacity:0.7}
+      tr.expandable{cursor:default}
+      tr.expandable td:first-child:before{content:""}
+      .copilot textarea,.copilot .row-btns,.copilot .suggested,.copilot .chip{display:none}
+      a[onclick]{pointer-events:none;text-decoration:none}
+      button.ghost,button.primary{pointer-events:none;opacity:0.5}
+    `;
+  }
+
+  // 10. Strip the <script> entirely — exports are static; re-running init()
+  //     would regenerate demo data and overwrite the rendered numbers.
+  clone.querySelectorAll('script').forEach(s => s.remove());
+
+  const html = '<!doctype html>\n' + clone.outerHTML;
+  const blob = new Blob([html], {type:'text/html'});
+  const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = "ua_decision_studio_export_"+new Date().toISOString().slice(0,10)+".html";
+  a.download = 'mobilityware_ua_decision_studio_export_' + dateForFilename + '.html';
   a.click();
 }
 
@@ -3131,6 +3255,10 @@ function viewCreativeStudio(){
     ${cannibCaption}
 
     <h3>Fatigue curves · IPM by creative age (small-multiples per concept)</h3>
+    ${STATE.uploadMeta && Object.values(byCre).some(c => c.concept === 'unknown') ? `
+      <div class="small" style="background:rgba(214,162,58,.08);border-left:3px solid var(--warn);padding:6px 10px;border-radius:3px;margin-bottom:6px;color:var(--ink)">
+        Uploaded data has creative IDs but no concept tags. Curves below show the canonical 6 concepts; your unmapped creatives still drive the alerts table and KPIs above. Add a <span class="mono">concept</span> column to your export to see them grouped here.
+      </div>` : ''}
     <p class="small">Population gray = average IPM across all historical creatives in this concept · Recent gold = creatives launched in the last 28 days. Where gold lies above gray, the concept is rejuvenating; below gray means fresh creatives in this concept are degrading. Watch for inflections — that's where alerts will fire next.</p>
     ${fatigueCurves}
 
